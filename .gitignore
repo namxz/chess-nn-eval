@@ -1,0 +1,24 @@
+# CMake build output
+build/
+cmake-build-*/
+CMakeCache.txt
+CMakeFiles/
+
+# Compiled objects and binaries
+*.o
+*.obj
+*.exe
+*.out
+*.a
+*.lib
+
+# Neural network weights (generated, not source)
+*.bin
+*.onnx
+
+# Editor / OS clutter
+.vscode/
+.idea/
+*.user
+.DS_Store
+Thumbs.db
