@@ -1,2 +1,143 @@
 # chess-nn-eval
-Neural-network-based chess position evaluator built on my NumPy NN core and integrated into a custom C++ chess engine.
+
+> A UCI-compatible chess engine written in C++ with neural-network-based position evaluation.
+> The NN evaluator is trained from scratch in Python (see [nn-core-numpy](https://github.com/kymahns/nn-core-numpy)) and its weights are exported and loaded into the engine at runtime.
+
+---
+
+## Overview
+
+This project combines two components built from scratch:
+
+| Component | Language | Repo |
+|---|---|---|
+| Chess engine (board, move gen, search, UCI) | C++ | **this repo** |
+| Neural network core & training pipeline | Python / NumPy | [nn-core-numpy](https://github.com/kymahns/nn-core-numpy) |
+
+The engine uses a **bitboard-based** board representation and **alpha-beta search** with iterative deepening. Instead of a hand-crafted evaluation function, it queries a small neural network trained to score positions from the side to move's perspective.
+
+---
+
+## Architecture
+
+```
+nn-core-numpy/
+└── export_weights.py  ──► weights.bin
+                                │
+                                ▼
+chess-nn-eval/
+├── src/
+│   ├── board.cpp       — bitboard board representation + FEN parsing
+│   ├── movegen.cpp     — legal move generation
+│   ├── search.cpp      — iterative deepening alpha-beta search
+│   ├── evaluate.cpp    — classical eval (material + piece-square tables)
+│   ├── uci.cpp         — UCI protocol loop
+│   └── nn/
+│       └── network.cpp — loads weights.bin, runs forward pass in C++
+└── include/            — public headers
+```
+
+---
+
+## Features
+
+- [ ] Bitboard-based board representation (12 × `uint64_t`)
+- [ ] Full legal move generation (including castling, en passant, promotions)
+- [ ] Alpha-beta search with quiescence search
+- [ ] Iterative deepening with move ordering
+- [ ] UCI protocol (compatible with Arena, Cute Chess, Lichess)
+- [ ] Transposition table with Zobrist hashing
+- [ ] Neural network inference loaded from exported NumPy weights
+- [ ] NNUE-style incremental evaluation *(planned)*
+- [ ] Opening book *(planned)*
+- [ ] Endgame tablebase probing *(planned)*
+
+---
+
+## Prerequisites
+
+| Tool | Minimum version |
+|---|---|
+| C++ compiler (GCC / Clang / MSVC) | C++20 |
+| CMake | 3.20 |
+| Git | any |
+
+---
+
+## Building
+
+```bash
+# 1. Clone the repository
+git clone https://github.com/kymahns/chess-nn-eval.git
+cd chess-nn-eval
+
+# 2. Configure (Debug or Release)
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+
+# 3. Build
+cmake --build build --parallel
+
+# 4. Run
+./build/chess_nn_eval
+```
+
+### Running tests
+
+```bash
+cmake -S . -B build -DBUILD_TESTS=ON
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+---
+
+## Using with a Chess GUI
+
+The engine speaks the **Universal Chess Interface (UCI)** protocol. To use it:
+
+1. Build the engine (see above)
+2. Open a UCI-compatible GUI such as [Arena](http://www.playwitharena.de/) or [Cute Chess](https://cutechess.com/)
+3. Add the engine executable (`chess_nn_eval`) via the GUI's engine manager
+4. The GUI handles the rest — time controls, game recording, analysis
+
+---
+
+## Neural Network Integration
+
+The trained weights are loaded from a binary file (`weights.bin`) at engine startup.
+
+To generate `weights.bin`, train a model in the [nn-core-numpy](https://github.com/kymahns/nn-core-numpy) repo and run:
+
+```bash
+python export_weights.py --output weights.bin
+```
+
+Place `weights.bin` in the same directory as the engine executable.
+
+> **Compatibility:** The engine checks a `WEIGHTS_VERSION` header in the binary file. If the version does not match, the engine falls back to classical material evaluation and prints a warning.
+
+---
+
+## Project Roadmap
+
+| Phase | Status | Description |
+|---|---|---|
+| 1 | 🔄 In progress | Project setup: CMake, README, CI |
+| 2 | ⬜ Planned | Bitboard utilities |
+| 3 | ⬜ Planned | Board representation + FEN parsing |
+| 4 | ⬜ Planned | Move generation |
+| 5 | ⬜ Planned | Alpha-beta search with transposition table (Zobrist hashing) |
+| 6 | ⬜ Planned | NN evaluation integration |
+| 7 | ⬜ Planned | UCI protocol |
+
+---
+
+## Contributing
+
+This is a personal learning project. Issues and discussion are welcome, but unsolicited PRs may not be merged.
+
+---
+
+## License
+
+[MIT](LICENSE)
