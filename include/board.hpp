@@ -5,6 +5,7 @@
 
 #include "bitboard.hpp"
 #include "types.hpp"
+#include "move.hpp"
 
 
 class Board {
@@ -28,6 +29,10 @@ class Board {
     int halfmoveClock() const { return halfmoveClock_; }
     int fullmoveNumber() const { return fullmoveNumber_; }
 
+    void putPiece(Piece p, Square s);
+    void removePiece(Square s);
+    void makeMove(Move m);
+    
    private:
     std::array<Bitboard, 12> pieces_{};  // Bitboard for each of the 12 piece types
     std::array<Bitboard, 2> colours_{};  // Bitboard for White (0) and Black (1)
@@ -40,5 +45,4 @@ class Board {
     int fullmoveNumber_{1};
 
     void clear();
-    void putPiece(Piece p, Square s);
 };
