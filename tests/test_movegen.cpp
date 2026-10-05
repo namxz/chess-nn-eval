@@ -39,9 +39,12 @@ TEST(MoveGenTest, StartingPositionPerft) {
     board.setStartingPosition();
 
     // Mathematically verified standard Perft numbers for chess starting position:
-    // Depth 1: 20 moves (16 pawn pushes + 4 knight moves)
+    // Depth 1: 20 moves
+    // Depth 2: 400 moves
+    // Depth 3: 8,902 moves
+    // Depth 4: 197,281 moves
     EXPECT_EQ(perft(board, 1), 20ULL);
-    
-    // Depth 2: 400 moves (20 * 20)
     EXPECT_EQ(perft(board, 2), 400ULL);
+    EXPECT_EQ(perft(board, 3), 8902ULL);
+    EXPECT_EQ(perft(board, 4), 197281ULL);
 }

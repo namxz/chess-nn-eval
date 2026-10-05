@@ -226,3 +226,100 @@ std::string Board::toFen() const {
 
     return fen;
 }
+
+void Board::removePiece(Square s) {
+    if (s == Square::SQ_NONE) return;
+    Piece p = pieceAt(s);
+    if (p == Piece::NONE) return;
+
+    size_t pIdx = static_cast<size_t>(p);
+    size_t cIdx = static_cast<size_t>(colourOf(p));
+
+    clearBit(pieces_[pIdx], s);
+    clearBit(colours_[cIdx], s);
+    mailbox_[static_cast<size_t>(s)] = Piece::NONE;
+}
+
+void Board::makeMove(Move m) {
+    Square from = m.from();
+    Square to = m.to();
+    MoveFlag flag = m.flag();
+    Colour us = sideToMove_;
+
+    Piece movingPiece = pieceAt(from);
+    if (movingPiece == Piece::NONE) return;
+
+    // 1. Remove piece from source square
+    removePiece(from);
+
+    // 2. Handle en-passant capture
+    if (flag == MoveFlag::EN_PASSANT) {
+        Square capturedPawnSq = makeSquare(fileOf(to), rankOf(from));
+        removePiece(capturedPawnSq);
+    } else {
+        // Standard capture or quiet move: remove target square
+        removePiece(to);
+    }
+
+    // 3. Handle castling rook movement
+    if (flag == MoveFlag::KING_CASTLE) {
+        if (us == Colour::WHITE) {
+            removePiece(Square::SQ_H1);
+            putPiece(Piece::W_ROOK, Square::SQ_F1);
+        } else {
+            removePiece(Square::SQ_H8);
+            putPiece(Piece::B_ROOK, Square::SQ_F8);
+        }
+    } else if (flag == MoveFlag::QUEEN_CASTLE) {
+        if (us == Colour::WHITE) {
+            removePiece(Square::SQ_A1);
+            putPiece(Piece::W_ROOK, Square::SQ_D1);
+        } else {
+            removePiece(Square::SQ_A8);
+            putPiece(Piece::B_ROOK, Square::SQ_D8);
+        }
+    }
+
+    // 4. Place moving/promoted piece at destination
+    if (m.isPromotion()) {
+        Piece promPiece = makePiece(us, m.promotionPieceType());
+        putPiece(promPiece, to);
+    } else {
+        putPiece(movingPiece, to);
+    }
+
+    // 5. Update En Passant square
+    if (flag == MoveFlag::DOUBLE_PAWN_PUSH) {
+        epSquare_ = makeSquare(fileOf(from), (rankOf(from) + rankOf(to)) / 2);
+    } else {
+        epSquare_ = Square::SQ_NONE;
+    }
+
+    // 6. Update Castling Rights
+    if (from == Square::SQ_E1 || to == Square::SQ_E1) {
+        castling_ &= ~(CastlingRights::WHITE_OO | CastlingRights::WHITE_OOO);
+    }
+    if (from == Square::SQ_H1 || to == Square::SQ_H1) {
+        castling_ &= ~CastlingRights::WHITE_OO;
+    }
+    if (from == Square::SQ_A1 || to == Square::SQ_A1) {
+        castling_ &= ~CastlingRights::WHITE_OOO;
+    }
+
+    if (from == Square::SQ_E8 || to == Square::SQ_E8) {
+        castling_ &= ~(CastlingRights::BLACK_OO | CastlingRights::BLACK_OOO);
+    }
+    if (from == Square::SQ_H8 || to == Square::SQ_H8) {
+        castling_ &= ~CastlingRights::BLACK_OO;
+    }
+    if (from == Square::SQ_A8 || to == Square::SQ_A8) {
+        castling_ &= ~CastlingRights::BLACK_OOO;
+    }
+
+    // 7. Update side to move & fullmove number
+    if (us == Colour::BLACK) {
+        fullmoveNumber_++;
+    }
+    sideToMove_ = flip(us);
+}
+

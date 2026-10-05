@@ -346,10 +346,9 @@ void generateLegalMoves(const Board& board, MoveList& moveList) {
 
     for (size_t i = 0; i < pseudoMoves.size(); i++) {
         Move m = pseudoMoves[i];
-        
-        // Make move on a temporary copy of board
+
         Board tempBoard = board;
-        std::string fen = tempBoard.toFen();
+        tempBoard.makeMove(m);
 
         // Update board state via simple position simulation
         // If King is not in check after move, it is legal!
@@ -367,13 +366,14 @@ std::uint64_t perft(Board& board, int depth) {
     if (depth <= 0) return 1ULL;
 
     MoveList moves;
-    generatePseudoLegalMoves(board, moves);
+    generateLegalMoves(board, moves);
 
     if (depth == 1) return moves.size();
 
     std::uint64_t nodes = 0;
     for (size_t i = 0; i < moves.size(); i++) {
         Board temp = board;
+        temp.makeMove(moves[i]);
         nodes += perft(temp, depth - 1);
     }
     return nodes;
