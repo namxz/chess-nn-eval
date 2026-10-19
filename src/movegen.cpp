@@ -378,3 +378,27 @@ std::uint64_t perft(Board& board, int depth) {
     }
     return nodes;
 }
+
+// -----------------------------------------------------------------------------
+// Search Helpers: Check Detection & Capture Generation
+// -----------------------------------------------------------------------------
+
+bool isInCheck(const Board& board, Colour c) {
+    Bitboard king = board.pieces(c, PieceType::KING);
+    if (!king) return false;
+    Square kingSq = lsb(king);
+    return isSquareAttacked(board, kingSq, flip(c));
+}
+
+void generateCaptures(const Board& board, MoveList& moveList) {
+    MoveList legalMoves;
+    generateLegalMoves(board, legalMoves);
+
+    for (size_t i = 0; i < legalMoves.size(); ++i) {
+        const Move& m = legalMoves[i];
+        if (m.isCapture() || m.isPromotion()) {
+            moveList.push_back(m);
+        }
+    }
+}
+
