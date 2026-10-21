@@ -18,6 +18,7 @@ add_library(chess_engine_lib STATIC
     src/bitboard.cpp
     src/board.cpp
     src/movegen.cpp
+    src/zobrist.cpp
     src/search.cpp
     src/evaluate.cpp
     src/uci.cpp
