@@ -57,5 +57,9 @@ bool isSquareAttacked(const Board& board, Square s, Colour attacker);
 void generatePseudoLegalMoves(const Board& board, MoveList& moveList);
 void generateLegalMoves(const Board& board, MoveList& moveList);
 
+bool isInCheck(const Board& board, Colour c);
+void generateCaptures(const Board& board, MoveList& moveList);
+
+
 // Perft (Performance Test) — Counts total leaf nodes at a given depth
 std::uint64_t perft(Board& board, int depth);

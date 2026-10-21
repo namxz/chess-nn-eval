@@ -41,16 +41,17 @@ chess-nn-eval/
 
 ## Features
 
-- [ ] Bitboard-based board representation (12 × `uint64_t`)
-- [ ] Full legal move generation (including castling, en passant, promotions)
-- [ ] Alpha-beta search with quiescence search
-- [ ] Iterative deepening with move ordering
+- [x] Bitboard-based board representation (12 × `uint64_t`)
+- [x] Full legal move generation (including castling, en passant, promotions)
+- [x] Alpha-beta search with quiescence search
+- [x] Iterative deepening with move ordering
 - [ ] UCI protocol (compatible with Arena, Cute Chess, Lichess)
-- [ ] Transposition table with Zobrist hashing
+- [x] Transposition table with Zobrist hashing
 - [ ] Neural network inference loaded from exported NumPy weights
 - [ ] NNUE-style incremental evaluation *(planned)*
 - [ ] Opening book *(planned)*
 - [ ] Endgame tablebase probing *(planned)*
+
 
 ---
 
@@ -122,13 +123,14 @@ Place `weights.bin` in the same directory as the engine executable.
 
 | Phase | Status | Description |
 |---|---|---|
-| 1 | 🔄 In progress | Project setup: CMake, README, CI |
-| 2 | ⬜ Planned | Bitboard utilities |
-| 3 | ⬜ Planned | Board representation + FEN parsing |
-| 4 | ⬜ Planned | Move generation |
-| 5 | ⬜ Planned | Alpha-beta search with transposition table (Zobrist hashing) |
-| 6 | ⬜ Planned | NN evaluation integration |
+| 1 | ✅ Completed | Project setup: CMake, README, CI |
+| 2 | ✅ Completed | Bitboard utilities |
+| 3 | ✅ Completed | Board representation + FEN parsing |
+| 4 | ✅ Completed | Move generation |
+| 5 | ✅ Completed | Alpha-beta search with transposition table (Zobrist hashing) |
+| 6 | 🔄 In progress | NN evaluation integration |
 | 7 | ⬜ Planned | UCI protocol |
+
 
 ---
 

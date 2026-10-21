@@ -1,9 +1,8 @@
-#include "bitboard.hpp"
+#include "../include/bitboard.hpp"
+
 #include <bit>
 
-int popcount(Bitboard b) {
-    return std::popcount(b);
-}
+int popcount(Bitboard b) { return std::popcount(b); }
 
 Square lsb(Bitboard b) {
     if (b == 0) return Square::SQ_NONE;

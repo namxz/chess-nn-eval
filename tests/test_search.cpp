@@ -1,3 +1,68 @@
 #include <gtest/gtest.h>
 
-// Tests will be added as each phase is implemented
+#include "board.hpp"
+#include "movegen.hpp"
+#include "search.hpp"
+#include "tt.hpp"
+#include "zobrist.hpp"
+
+class SearchTest : public ::testing::Test {
+protected:
+    void SetUp() override {
+        initAttackTables();
+        Zobrist::initKeys();
+        tt.clear();
+    }
+
+    TranspositionTable tt{16}; // 16 MB TT
+};
+
+// -----------------------------------------------------------------------------
+// Test 1: Mate-in-1 Detection
+// Position: White King on g6, Queen on f7. Black King on g8.
+// White to move: 1. Qf7-g7# is checkmate!
+// -----------------------------------------------------------------------------
+TEST_F(SearchTest, FindsMateInOne) {
+    Board board;
+    ASSERT_TRUE(board.setFen("6k1/5Q2/6K1/8/8/8/8/8 w - - 0 1"));
+
+    Search search(tt);
+    SearchInfo info = search.think(board, 2);
+
+    EXPECT_EQ(info.bestMove.from(), Square::SQ_F7);
+    EXPECT_EQ(info.bestMove.to(), Square::SQ_G7);
+    EXPECT_TRUE(Score::isMateScore(info.score));
+    EXPECT_GT(info.score, 0); // Positive score for winning
+}
+
+// -----------------------------------------------------------------------------
+// Test 2: Stalemate Detection
+// Position: White King on g6, Queen on f7. Black King on h8.
+// Black to move: Black has no legal moves and is NOT in check -> Score = 0 (Draw)
+// -----------------------------------------------------------------------------
+TEST_F(SearchTest, DetectsStalemate) {
+    Board board;
+    ASSERT_TRUE(board.setFen("7k/5Q2/6K1/8/8/8/8/8 b - - 0 1"));
+
+    Search search(tt);
+    SearchInfo info = search.think(board, 1);
+
+    EXPECT_EQ(info.score, 0); // Draw evaluates to 0
+}
+
+// -----------------------------------------------------------------------------
+// Test 3: Mate-in-2 Detection (Légal's Mate tactical combination)
+// Position: 1. Nf6+ gxf6 2. Bxf7#
+// -----------------------------------------------------------------------------
+TEST_F(SearchTest, FindsMateInTwo) {
+    Board board;
+    ASSERT_TRUE(board.setFen("r2qkb1r/pp2nppp/3p4/2pNN3/2B1P3/8/PPPP1PPP/R1BbK2R w KQkq - 0 1"));
+
+    Search search(tt);
+    SearchInfo info = search.think(board, 4);
+
+    EXPECT_EQ(info.bestMove.from(), Square::SQ_D5);
+    EXPECT_EQ(info.bestMove.to(), Square::SQ_F6);
+    EXPECT_TRUE(Score::isMateScore(info.score));
+    EXPECT_GT(info.score, 0);
+}

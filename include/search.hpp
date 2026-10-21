@@ -1,0 +1,60 @@
+#pragma once
+
+#include <vector>
+
+#include "board.hpp"
+#include "move.hpp"
+#include "tt.hpp"
+
+// -----------------------------------------------------------------------------
+// Score constants
+// -----------------------------------------------------------------------------
+
+namespace Score {
+
+constexpr int INF        = 1'000'000;
+constexpr int MATE       =   100'000; // Base mate score
+constexpr int MATE_BOUND =    90'000; // Anything above this is a forced mate
+
+constexpr bool isMateScore(int s) { return s > MATE_BOUND || s < -MATE_BOUND; }
+constexpr int  mateIn(int ply)    { return MATE - ply; }   // We deliver mate
+constexpr int  matedIn(int ply)   { return -(MATE - ply); } // We get mated
+
+} // namespace Score
+
+// -----------------------------------------------------------------------------
+// SearchInfo — output returned by the engine after a search
+// -----------------------------------------------------------------------------
+
+struct SearchInfo {
+    Move bestMove{};  // Best move found
+    int  score{0};    // Score from side-to-move's POV (centipawns or mate)
+    int  depth{0};    // Depth reached
+    long nodes{0};    // Total nodes visited
+};
+
+// -----------------------------------------------------------------------------
+// Search engine
+// -----------------------------------------------------------------------------
+
+class Search {
+public:
+    explicit Search(TranspositionTable& tt) : tt_(tt) {}
+
+    // Iterative deepening entry point — searches to maxDepth
+    SearchInfo think(Board& board, int maxDepth);
+
+private:
+    TranspositionTable& tt_;
+    long nodes_{0};
+
+    // Material + piece-square table evaluation (side-to-move POV)
+    int evaluate(const Board& board);
+
+    // Captures-only search to reach a quiet position (avoids horizon effect)
+    int quiesce(Board& board, int alpha, int beta, int ply);
+
+    // Core negamax alpha-beta with TT
+    int alphaBeta(Board& board, int depth, int alpha, int beta, int ply,
+                  std::vector<Move>& pv);
+};
