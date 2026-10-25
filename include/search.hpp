@@ -6,6 +6,8 @@
 #include "move.hpp"
 #include "tt.hpp"
 
+namespace NN { class Network; }
+
 // -----------------------------------------------------------------------------
 // Score constants
 // -----------------------------------------------------------------------------
@@ -39,16 +41,18 @@ struct SearchInfo {
 
 class Search {
 public:
-    explicit Search(TranspositionTable& tt) : tt_(tt) {}
+    explicit Search(TranspositionTable& tt, const NN::Network* nn = nullptr)
+        : tt_(tt), nn_(nn) {}
 
     // Iterative deepening entry point — searches to maxDepth
     SearchInfo think(Board& board, int maxDepth);
 
 private:
     TranspositionTable& tt_;
+    const NN::Network* nn_{nullptr};
     long nodes_{0};
 
-    // Material + piece-square table evaluation (side-to-move POV)
+    // Material + piece-square table or neural evaluation (side-to-move POV)
     int evaluate(const Board& board);
 
     // Captures-only search to reach a quiet position (avoids horizon effect)
