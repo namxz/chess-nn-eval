@@ -54,6 +54,7 @@ if (BUILD_TESTS)
         tests/test_board.cpp
         tests/test_movegen.cpp
         tests/test_search.cpp
+        tests/test_nn.cpp
     )
 
     target_link_libraries(chess_tests PRIVATE
