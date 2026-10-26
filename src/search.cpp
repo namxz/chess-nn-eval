@@ -4,6 +4,8 @@
 
 #include "../include/movegen.hpp"
 #include "../include/zobrist.hpp"
+#include "../include/network.hpp"
+
 
 // =============================================================================
 // Piece-Square Tables — White's perspective, a1 = index 0, h8 = index 63
@@ -109,9 +111,15 @@ int scoreSide(const Board& board, Colour c) {
 // =============================================================================
 
 int Search::evaluate(const Board& board) {
+    // If a neural network is loaded, use it for positional evaluation
+    if (nn_ && nn_->isLoaded()) {
+        return nn_->evaluate(board);
+    }
+    // Classical fallback: Material + Piece-Square Tables
     int score = scoreSide(board, Colour::WHITE) - scoreSide(board, Colour::BLACK);
     return (board.sideToMove() == Colour::WHITE) ? score : -score;
 }
+
 
 // =============================================================================
 // quiesce() — captures-only search to avoid the horizon effect

@@ -128,8 +128,8 @@ Place `weights.bin` in the same directory as the engine executable.
 | 3 | ✅ Completed | Board representation + FEN parsing |
 | 4 | ✅ Completed | Move generation |
 | 5 | ✅ Completed | Alpha-beta search with transposition table (Zobrist hashing) |
-| 6 | 🔄 In progress | NN evaluation integration |
-| 7 | ⬜ Planned | UCI protocol |
+| 6 | ✅ Completed | NN evaluation integration |
+| 7 | 🔄 In progress | UCI protocol |
 
 
 ---
