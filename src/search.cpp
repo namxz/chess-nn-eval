@@ -97,7 +97,7 @@ int scoreSide(const Board& board, Colour c) {
         Bitboard bb = board.pieces(c, static_cast<PieceType>(pt));
         while (bb) {
             int sq = static_cast<int>(popLsb(bb));
-            int pstIdx = isBlack ? (sq ^ 56) : sq;
+            int pstIdx = isBlack ? sq : sq ^ 56;
             score += kMaterial[pt] + (*kPSTs[pt])[pstIdx];
         }
     }
@@ -189,6 +189,18 @@ int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply,
 
     MoveList moves;
     generateLegalMoves(board, moves);
+
+    // Move Ordering: if the Transposition Table has a best move for this position,
+    // swap it to index 0 so it gets searched first!
+    if (!ttEntry.bestMove.isNull()) {
+        for (size_t i = 0; i < moves.size(); ++i) {
+            if (moves[i] == ttEntry.bestMove) {
+                std::swap(moves[0], moves[i]);
+                break;
+            }
+        }
+    }
+
 
     // Checkmate or stalemate detection
     if (moves.size() == 0) {
