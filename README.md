@@ -45,7 +45,7 @@ chess-nn-eval/
 - [x] Full legal move generation (including castling, en passant, promotions)
 - [x] Alpha-beta search with quiescence search
 - [x] Iterative deepening with move ordering
-- [ ] UCI protocol (compatible with Arena, Cute Chess, Lichess)
+- [x] UCI protocol (compatible with Arena, Cute Chess, Lichess)
 - [x] Transposition table with Zobrist hashing
 - [ ] Neural network inference loaded from exported NumPy weights
 - [ ] NNUE-style incremental evaluation *(planned)*
@@ -129,7 +129,7 @@ Place `weights.bin` in the same directory as the engine executable.
 | 4 | ✅ Completed | Move generation |
 | 5 | ✅ Completed | Alpha-beta search with transposition table (Zobrist hashing) |
 | 6 | ✅ Completed | NN evaluation integration |
-| 7 | 🔄 In progress | UCI protocol |
+| 7 | ✅ Completed | UCI protocol |
 
 
 ---
