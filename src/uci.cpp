@@ -117,16 +117,33 @@ void UCI::handleGo(const std::string& args, std::ostream& out) {
     std::istringstream stream(args);
     std::string token;
 
-    int depth = 6;  // Default search depth
+    int depth = 4; // Snappy default (replies in ~0.2 - 0.5s)
+    int wtime = 0;
+    int btime = 0;
 
     while (stream >> token) {
         if (token == "depth") {
             stream >> depth;
         } else if (token == "movetime") {
-            // For simple search without a clock timer, allocate depth based on time
             int movetimeMs = 1000;
             stream >> movetimeMs;
-            depth = (movetimeMs < 500) ? 4 : 6;
+            depth = (movetimeMs < 500) ? 3 : ((movetimeMs < 2000) ? 4 : 5);
+        } else if (token == "wtime") {
+            stream >> wtime;
+        } else if (token == "btime") {
+            stream >> btime;
+        }
+    }
+
+    // Time management: if playing with clocks, don't flag!
+    if (wtime > 0 || btime > 0) {
+        int myTime = (board_.sideToMove() == Colour::WHITE) ? wtime : btime;
+        if (myTime < 3000) {
+            depth = 3; // Blitz/bullet emergency: reply instantly
+        } else if (myTime < 30000) {
+            depth = 4; // < 30s remaining
+        } else {
+            depth = 5; // Plenty of time
         }
     }
 
@@ -137,7 +154,7 @@ void UCI::handleGo(const std::string& args, std::ostream& out) {
         << "\n";
 
     // Output best move to GUI
-    out << "bestmove " << moveToUci(info.bestMove) << "\n";
+    out << "bestmove " << moveToUci(info.bestMove) << "\n" << std::flush;
 }
 
 // =============================================================================
@@ -152,9 +169,9 @@ void UCI::processCommand(const std::string& line, std::ostream& out) {
     if (cmd == "uci") {
         out << "id name chess-nn-eval\n";
         out << "id author kymahns\n";
-        out << "uciok\n";
+        out << "uciok\n" << std::flush;
     } else if (cmd == "isready") {
-        out << "readyok\n";
+        out << "readyok\n" << std::flush;
     } else if (cmd == "ucinewgame") {
         tt_.clear();
         board_.setStartingPosition();
@@ -180,5 +197,6 @@ void UCI::loop(std::istream& in, std::ostream& out) {
     while (!quit_ && std::getline(in, line)) {
         if (line.empty()) continue;
         processCommand(line, out);
+        out << std::flush;
     }
 }
