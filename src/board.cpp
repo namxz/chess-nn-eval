@@ -323,3 +323,9 @@ void Board::makeMove(Move m) {
     sideToMove_ = flip(us);
 }
 
+// For null move pruning — flips side to move and clears en passant square
+void Board::flipSideToMove() {
+    sideToMove_ = flip(sideToMove_);
+    epSquare_   = Square::SQ_NONE; // En passant rights don't carry over a null move
+}
+

@@ -45,12 +45,31 @@ public:
         : tt_(tt), nn_(nn) {}
 
     // Iterative deepening entry point — searches to maxDepth
-    SearchInfo think(Board& board, int maxDepth);
+    // gameHistory holds Zobrist hashes from the game to detect repetition draws
+    SearchInfo think(Board& board, int maxDepth, const std::vector<Key>& gameHistory = {});
 
 private:
     TranspositionTable& tt_;
     const NN::Network* nn_{nullptr};
     long nodes_{0};
+    
+    // Position history (Zobrist keys) for repetition detection
+    std::vector<Key> historyKeys_{};
+    bool isRepetition(Key hash) const;
+    
+    // -------------------------------------------------------------------------
+    // Move ordering tables
+    // -------------------------------------------------------------------------
+
+    // Killer moves: 2 quiet moves per ply that caused a beta cutoff
+    static constexpr int kMaxPly = 64;
+    Move killers_[kMaxPly][2]{};
+
+    // History heuristic: [colour][from][to] — incremented on beta cutoffs
+    int history_[2][64][64]{};
+
+    // Scores a move for ordering (higher = search first)
+    int scoreMove(const Board& board, const Move& m, const Move& ttMove, int ply) const;
 
     // Material + piece-square table or neural evaluation (side-to-move POV)
     int evaluate(const Board& board);
