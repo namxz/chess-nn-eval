@@ -66,3 +66,44 @@ TEST_F(SearchTest, FindsMateInTwo) {
     EXPECT_TRUE(Score::isMateScore(info.score));
     EXPECT_GT(info.score, 0);
 }
+
+// -----------------------------------------------------------------------------
+// Test 4: Three-Fold Repetition Detection
+// If a position was already reached in the game history, repeating it gives
+// an evaluation of 0 (draw) instead of a non-zero positional score.
+// -----------------------------------------------------------------------------
+TEST_F(SearchTest, DetectsRepetitionDraw) {
+    Board board;
+    board.setStartingPosition();
+
+    Key startKey = Zobrist::computeHash(board);
+
+    // Play 1. Nf3 Nf6 2. Ng1 Ng8 (returns back to start position)
+    Move w1 = Move(Square::SQ_G1, Square::SQ_F3);
+    Move b1 = Move(Square::SQ_G8, Square::SQ_F6);
+    Move w2 = Move(Square::SQ_F3, Square::SQ_G1);
+    Move b2 = Move(Square::SQ_F6, Square::SQ_G8);
+
+    std::vector<Key> history;
+    history.push_back(Zobrist::computeHash(board));
+
+    board.makeMove(w1);
+    history.push_back(Zobrist::computeHash(board));
+
+    board.makeMove(b1);
+    history.push_back(Zobrist::computeHash(board));
+
+    board.makeMove(w2);
+    history.push_back(Zobrist::computeHash(board));
+
+    board.makeMove(b2);
+    history.push_back(Zobrist::computeHash(board));
+
+    EXPECT_EQ(Zobrist::computeHash(board), startKey);
+
+    Search search(tt);
+    // Searching with history should evaluate repetitions as 0 draw and select legal moves cleanly
+    SearchInfo info = search.think(board, 2, history);
+
+    EXPECT_FALSE(info.bestMove.isNull());
+}

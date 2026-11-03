@@ -83,9 +83,11 @@ void UCI::handlePosition(const std::string& args) {
     std::istringstream stream(args);
     std::string token;
     stream >> token;
+    gameHistory_.clear();
 
     if (token == "startpos") {
         board_.setStartingPosition();
+        gameHistory_.push_back(Zobrist::computeHash(board_));
         stream >> token;  // Might be "moves" or EOF
     } else if (token == "fen") {
         std::string fen;
@@ -94,6 +96,7 @@ void UCI::handlePosition(const std::string& args) {
             fen += token;
         }
         board_.setFen(fen);
+        gameHistory_.push_back(Zobrist::computeHash(board_));
     }
 
     // Play move sequence if "moves" was provided
@@ -103,6 +106,7 @@ void UCI::handlePosition(const std::string& args) {
             Move m = parseMove(moveStr);
             if (!m.isNull()) {
                 board_.makeMove(m);
+                gameHistory_.push_back(Zobrist::computeHash(board_));
             }
         }
     }
@@ -147,7 +151,7 @@ void UCI::handleGo(const std::string& args, std::ostream& out) {
         }
     }
 
-    SearchInfo info = search_.think(board_, depth);
+    SearchInfo info = search_.think(board_, depth, gameHistory_);
 
     // Print UCI info output
     out << "info depth " << info.depth << " score cp " << info.score << " nodes " << info.nodes
