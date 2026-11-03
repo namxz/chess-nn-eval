@@ -18,19 +18,19 @@ protected:
 };
 
 // -----------------------------------------------------------------------------
-// Test 1: Mate-in-1 Detection
-// Position: White King on g6, Queen on f7. Black King on g8.
-// White to move: 1. Qf7-g7# is checkmate!
+// Test 1: Mate-in-1 Detection (Unique Checkmate: Scholar's Mate final move)
+// Position: White Queen on f3, Bishop on c4.
+// Only checkmate move on the board: 1. Qxf7# (f3 -> f7)
 // -----------------------------------------------------------------------------
 TEST_F(SearchTest, FindsMateInOne) {
     Board board;
-    ASSERT_TRUE(board.setFen("6k1/5Q2/6K1/8/8/8/8/8 w - - 0 1"));
+    ASSERT_TRUE(board.setFen("r1bqkb1r/pppp1ppp/2n5/4p3/2B1n3/5Q2/PPPP1PPP/RNB1K1NR w KQkq - 0 5"));
 
     Search search(tt);
     SearchInfo info = search.think(board, 2);
 
-    EXPECT_EQ(info.bestMove.from(), Square::SQ_F7);
-    EXPECT_EQ(info.bestMove.to(), Square::SQ_G7);
+    EXPECT_EQ(info.bestMove.from(), Square::SQ_F3);
+    EXPECT_EQ(info.bestMove.to(), Square::SQ_F7);
     EXPECT_TRUE(Score::isMateScore(info.score));
     EXPECT_GT(info.score, 0); // Positive score for winning
 }
