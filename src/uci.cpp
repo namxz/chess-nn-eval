@@ -114,44 +114,61 @@ void UCI::handlePosition(const std::string& args) {
 
 // =============================================================================
 // handleGo: Parses search constraints and outputs the best move
-// Format: go [depth <N>] [movetime <ms>]
+// Format: go [depth <N>] [movetime <ms>] [wtime <ms>] [btime <ms>] [winc <ms>] [binc <ms>]
 // =============================================================================
 
 void UCI::handleGo(const std::string& args, std::ostream& out) {
     std::istringstream stream(args);
     std::string token;
 
-    int depth = 4; // Snappy default (replies in ~0.2 - 0.5s)
+    int depth = 64; // Max depth ceiling (search will be stopped by time limit)
+    int movetime = 0;
     int wtime = 0;
     int btime = 0;
+    int winc = 0;
+    int binc = 0;
 
     while (stream >> token) {
         if (token == "depth") {
             stream >> depth;
         } else if (token == "movetime") {
-            int movetimeMs = 1000;
-            stream >> movetimeMs;
-            depth = (movetimeMs < 500) ? 3 : ((movetimeMs < 2000) ? 4 : 5);
+            stream >> movetime;
         } else if (token == "wtime") {
             stream >> wtime;
         } else if (token == "btime") {
             stream >> btime;
+        } else if (token == "winc") {
+            stream >> winc;
+        } else if (token == "binc") {
+            stream >> binc;
         }
     }
 
-    // Time management: if playing with clocks, don't flag!
-    if (wtime > 0 || btime > 0) {
+    long long timeLimitMs = 0;
+
+    if (movetime > 0) {
+        timeLimitMs = movetime;
+    } else if (wtime > 0 || btime > 0) {
+        // Tournament time management:
+        // Budget = (remaining time / 25) + 3/4 of increment
         int myTime = (board_.sideToMove() == Colour::WHITE) ? wtime : btime;
-        if (myTime < 3000) {
-            depth = 3; // Blitz/bullet emergency: reply instantly
-        } else if (myTime < 30000) {
-            depth = 4; // < 30s remaining
-        } else {
-            depth = 5; // Plenty of time
+        int myInc  = (board_.sideToMove() == Colour::WHITE) ? winc  : binc;
+
+        timeLimitMs = (myTime / 25) + (myInc * 3 / 4);
+
+        // Emergency buffer: never use more than 80% of remaining time on a single move
+        if (timeLimitMs > (myTime * 8 / 10)) {
+            timeLimitMs = (myTime * 8 / 10);
         }
+        if (timeLimitMs < 10) {
+            timeLimitMs = 10; // Minimum 10ms
+        }
+    } else if (depth == 64) {
+        // Default snappy move if neither depth nor time control is provided
+        depth = 4;
     }
 
-    SearchInfo info = search_.think(board_, depth, gameHistory_);
+    SearchInfo info = search_.think(board_, depth, gameHistory_, timeLimitMs);
 
     // Print UCI info output
     out << "info depth " << info.depth << " score cp " << info.score << " nodes " << info.nodes
@@ -179,6 +196,8 @@ void UCI::processCommand(const std::string& line, std::ostream& out) {
     } else if (cmd == "ucinewgame") {
         tt_.clear();
         board_.setStartingPosition();
+    } else if (cmd == "setoption") {
+        // Ignored: engine currently uses default configuration
     } else if (cmd == "position") {
         std::string rest;
         std::getline(stream, rest);

@@ -46,7 +46,8 @@ public:
 
     // Iterative deepening entry point — searches to maxDepth
     // gameHistory holds Zobrist hashes from the game to detect repetition draws
-    SearchInfo think(Board& board, int maxDepth, const std::vector<Key>& gameHistory = {});
+    SearchInfo think(Board& board, int maxDepth, const std::vector<Key>& gameHistory = {},
+                     long long timeLimitMs = 0);
 
 private:
     TranspositionTable& tt_;

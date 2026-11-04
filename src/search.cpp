@@ -2,6 +2,7 @@
 
 #include <array>
 #include <algorithm>
+#include <chrono>
 
 #include "../include/movegen.hpp"
 #include "../include/zobrist.hpp"
@@ -373,15 +374,17 @@ int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply,
 // think() — Iterative deepening search up to maxDepth
 // =============================================================================
 
-SearchInfo Search::think(Board& board, int maxDepth, const std::vector<Key>& gameHistory) {
+SearchInfo Search::think(Board& board, int maxDepth, const std::vector<Key>& gameHistory,
+                         long long timeLimitMs) {
     nodes_ = 0;
     historyKeys_ = gameHistory;
     SearchInfo info;
     info.depth = 0;
     info.nodes = 0;
 
-    // Iterative deepening: search depth 1, then depth 2, up to maxDepth, allowing for move ordering
-    // alter on
+    auto startTime = std::chrono::steady_clock::now();
+
+    // Iterative deepening: search depth 1, then depth 2, up to maxDepth
     for (int depth = 1; depth <= maxDepth; ++depth) {
         std::vector<Move> pv;
         int score = alphaBeta(board, depth, -Score::INF, Score::INF, 0, pv);
@@ -397,6 +400,18 @@ SearchInfo Search::think(Board& board, int maxDepth, const std::vector<Key>& gam
             TTEntry entry;
             if (tt_.probe(Zobrist::computeHash(board), entry)) {
                 info.bestMove = entry.bestMove;
+            }
+        }
+
+        // Check elapsed time after each completed depth iteration
+        if (timeLimitMs > 0) {
+            auto now = std::chrono::steady_clock::now();
+            auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - startTime).count();
+
+            // If we've used more than 50% of allocated time, the next depth will
+            // likely take 3-4x longer and exceed the budget. Stop safely now!
+            if (elapsedMs >= timeLimitMs / 2) {
+                break;
             }
         }
 
