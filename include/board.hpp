@@ -32,6 +32,8 @@ class Board {
     void putPiece(Piece p, Square s);
     void removePiece(Square s);
     void makeMove(Move m);
+    void flipSideToMove();  // For null move pruning: passes the turn
+
     
    private:
     std::array<Bitboard, 12> pieces_{};  // Bitboard for each of the 12 piece types

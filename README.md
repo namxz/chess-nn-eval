@@ -44,7 +44,9 @@ chess-nn-eval/
 - [x] Bitboard-based board representation (12 × `uint64_t`)
 - [x] Full legal move generation (including castling, en passant, promotions)
 - [x] Alpha-beta search with quiescence search
-- [x] Iterative deepening with move ordering
+- [x] Iterative deepening with advanced move ordering (TT move, MVV-LVA, Killer & History heuristics)
+- [x] Search optimisations (Null Move Pruning, Late Move Reductions)
+- [x] Repetition detection (draw by threefold repetition avoidance)
 - [x] UCI protocol (compatible with Arena, Cute Chess, Lichess)
 - [x] Transposition table with Zobrist hashing
 - [ ] Neural network inference loaded from exported NumPy weights
@@ -130,7 +132,7 @@ Place `weights.bin` in the same directory as the engine executable.
 | 5 | ✅ Completed | Alpha-beta search with transposition table (Zobrist hashing) |
 | 6 | ✅ Completed | NN evaluation integration |
 | 7 | ✅ Completed | UCI protocol |
-
+| 8 | ✅ Completed | Search optimisations (Move ordering, NMP, LMR, Repetition detection) |
 
 ---
 

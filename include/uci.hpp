@@ -29,6 +29,9 @@ public:
 
     // Utility: parses a UCI string into a legal Move on the current board
     Move parseMove(const std::string& moveStr) const;
+    
+    // Getter for game history
+    const std::vector<Key>& gameHistory() const { return gameHistory_; }
 
     const Board& board() const { return board_; }
     bool isQuit() const { return quit_; }
@@ -38,6 +41,7 @@ private:
     TranspositionTable tt_{16}; // 16 MB Transposition Table
     NN::Network nn_;
     Search search_{tt_, &nn_};
+    std::vector<Key> gameHistory_{};
     bool quit_{false};
 
     void handlePosition(const std::string& args);

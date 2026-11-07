@@ -1,6 +1,8 @@
 #include "../include/search.hpp"
 
 #include <array>
+#include <algorithm>
+#include <chrono>
 
 #include "../include/movegen.hpp"
 #include "../include/zobrist.hpp"
@@ -120,6 +122,54 @@ int Search::evaluate(const Board& board) {
     return (board.sideToMove() == Colour::WHITE) ? score : -score;
 }
 
+// =============================================================================
+// isRepetition() — returns true if position occurred in history or search line
+// =============================================================================
+
+bool Search::isRepetition(Key hash) const {
+    for (size_t i = 0; i < historyKeys_.size(); ++i) {
+        if (historyKeys_[i] == hash) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// =============================================================================
+// scoreMove() — assigns an ordering priority to a move (higher = search first)
+// =============================================================================
+
+namespace {
+
+// MVV-LVA lookup: index by PieceType (0=Pawn … 5=King)
+constexpr int kMvvLvaVictim[6]   = { 100, 200, 300, 400, 500, 600 };
+constexpr int kMvvLvaAttacker[6] = {   1,   2,   3,   4,   5,   6 };
+
+}  // namespace
+
+int Search::scoreMove(const Board& board, const Move& m,
+                      const Move& ttMove, int ply) const {
+    // 1. TT move — always search first
+    if (m == ttMove) return 10'000'000;
+
+    // 2. Captures — score by MVV-LVA (Most Valuable Victim, Least Valuable Attacker)
+    Piece victim = board.pieceAt(m.to());
+    if (victim != Piece::NONE) {
+        int vt = static_cast<int>(typeOf(victim));
+        int at = static_cast<int>(typeOf(board.pieceAt(m.from())));
+        return 1'000'000 + kMvvLvaVictim[vt] - kMvvLvaAttacker[at];
+    }
+
+    // 3. Killer moves — quiet moves that caused cutoffs at this ply
+    if (ply < kMaxPly) {
+        if (m == killers_[ply][0]) return 900'000;
+        if (m == killers_[ply][1]) return 800'000;
+    }
+
+    // 4. History heuristic — accumulated score for this from→to pair
+    int colour = (board.sideToMove() == Colour::WHITE) ? 0 : 1;
+    return history_[colour][static_cast<int>(m.from())][static_cast<int>(m.to())];
+}
 
 // =============================================================================
 // quiesce() — captures-only search to avoid the horizon effect
@@ -173,9 +223,15 @@ int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply,
     ++nodes_;
 
     if (depth <= 0) return quiesce(board, alpha, beta, ply);
+    Key hash = Zobrist::computeHash(board);
+
+    // Repetition detection: if we reached a position that appeared earlier in the game
+    // or higher in the search tree, evaluate as a draw (0 centipawns).
+    if (ply > 0 && isRepetition(hash)) {
+        return 0;
+    }
 
     // TT probe
-    Key hash = Zobrist::computeHash(board);
     TTEntry ttEntry;
     if (tt_.probe(hash, ttEntry) && ttEntry.depth >= depth) {
         if (ttEntry.flag == TTFlag::EXACT) {
@@ -187,19 +243,47 @@ int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply,
         }
     }
 
+    // -------------------------------------------------------------------------
+    // Null Move Pruning
+    // Reduction R=3: search at depth - 1 - 3 after the null move.
+    // Conditions: not in check, not at root (ply > 0), depth >= 4,
+    //             and the side to move has at least one non-pawn piece
+    //             (avoid zugzwang in pawn endgames).
+    // -------------------------------------------------------------------------
+    constexpr int R = 3;
+    bool inCheck = isInCheck(board, board.sideToMove());
+
+    if (!inCheck && ply > 0 && depth >= 4) {
+        Colour us = board.sideToMove();
+        Bitboard nonPawnPieces = board.pieces(us, PieceType::KNIGHT)
+                               | board.pieces(us, PieceType::BISHOP)
+                               | board.pieces(us, PieceType::ROOK)
+                               | board.pieces(us, PieceType::QUEEN);
+
+        if (nonPawnPieces) {
+            Board nullBoard = board;
+            nullBoard.flipSideToMove(); // Pass the turn to opponent
+
+            std::vector<Move> nullPv;
+            int nullScore = -alphaBeta(nullBoard, depth - 1 - R, -beta, -beta + 1,
+                                       ply + 1, nullPv);
+
+            if (nullScore >= beta) {
+                return beta; // Null move cutoff: position is too good, prune!
+            }
+        }
+    }
+
     MoveList moves;
     generateLegalMoves(board, moves);
 
     // Move Ordering: if the Transposition Table has a best move for this position,
-    // swap it to index 0 so it gets searched first!
-    if (!ttEntry.bestMove.isNull()) {
-        for (size_t i = 0; i < moves.size(); ++i) {
-            if (moves[i] == ttEntry.bestMove) {
-                std::swap(moves[0], moves[i]);
-                break;
-            }
-        }
-    }
+    Move ttMove = ttEntry.bestMove;
+    std::sort(moves.begin(), moves.end(),
+        [&](const Move& a, const Move& b) {
+            return scoreMove(board, a, ttMove, ply) >
+                   scoreMove(board, b, ttMove, ply);
+        });
 
 
     // Checkmate or stalemate detection
@@ -217,10 +301,36 @@ int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply,
     for (size_t i = 0; i < moves.size(); ++i) {
         Board copy = board;
         copy.makeMove(moves[i]);
+        historyKeys_.push_back(hash);
 
         std::vector<Move> childPv;
-        int score = -alphaBeta(copy, depth - 1, -beta, -alpha, ply + 1, childPv);
+        int score;
 
+        // Late Move Reductions (LMR):
+        // For quiet, non-killer moves searched after the 3rd move, try a
+        // reduced-depth search first. Only re-search at full depth if it
+        // raises alpha (i.e. the move turns out to be surprisingly good).
+        bool isCapture = (board.pieceAt(moves[i].to()) != Piece::NONE);
+        bool isKiller  = (ply < kMaxPly) &&
+                         (moves[i] == killers_[ply][0] || moves[i] == killers_[ply][1]);
+        bool lmrEligible = (i >= 3) && (depth >= 3) && !inCheck &&
+                           !isCapture && !isKiller && !moves[i].isPromotion();
+
+        if (lmrEligible) {
+            // Reduced search (depth - 1 - reduction)
+            int reduction = 1 + (i >= 6 ? 1 : 0); // Reduce more for very late moves
+            score = -alphaBeta(copy, depth - 1 - reduction, -alpha - 1, -alpha,
+                               ply + 1, childPv);
+
+            // If it beats alpha, re-search at full depth with full window
+            if (score > alpha) {
+                childPv.clear();
+                score = -alphaBeta(copy, depth - 1, -beta, -alpha, ply + 1, childPv);
+            }
+        } else {
+            score = -alphaBeta(copy, depth - 1, -beta, -alpha, ply + 1, childPv);
+        }
+        historyKeys_.pop_back();
         if (score > bestScore) {
             bestScore = score;
             bestMove = moves[i];
@@ -238,7 +348,19 @@ int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply,
 
         if (alpha >= beta) {
             flag = TTFlag::LOWERBOUND;
-            break;  // Beta cutoff (fail-high)
+            // Update killer and history tables for quiet moves
+            if (board.pieceAt(moves[i].to()) == Piece::NONE) {
+                // Shift killers: new killer -> slot 0, old 0 -> slot 1
+                if (ply < kMaxPly) {
+                    killers_[ply][1] = killers_[ply][0];
+                    killers_[ply][0] = moves[i];
+                }
+                // Increment history for this from->to pair
+                int colour = (board.sideToMove() == Colour::WHITE) ? 0 : 1;
+                int depthBonus = depth * depth; // Reward deeper cutoffs more
+                history_[colour][static_cast<int>(moves[i].from())][static_cast<int>(moves[i].to())] += depthBonus;
+            }
+            break;
         }
     }
 
@@ -252,15 +374,17 @@ int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply,
 // think() — Iterative deepening search up to maxDepth
 // =============================================================================
 
-SearchInfo Search::think(Board& board, int maxDepth) {
+SearchInfo Search::think(Board& board, int maxDepth, const std::vector<Key>& gameHistory,
+                         long long timeLimitMs) {
     nodes_ = 0;
-
+    historyKeys_ = gameHistory;
     SearchInfo info;
     info.depth = 0;
     info.nodes = 0;
 
-    // Iterative deepening: search depth 1, then depth 2, up to maxDepth, allowing for move ordering
-    // alter on
+    auto startTime = std::chrono::steady_clock::now();
+
+    // Iterative deepening: search depth 1, then depth 2, up to maxDepth
     for (int depth = 1; depth <= maxDepth; ++depth) {
         std::vector<Move> pv;
         int score = alphaBeta(board, depth, -Score::INF, Score::INF, 0, pv);
@@ -276,6 +400,18 @@ SearchInfo Search::think(Board& board, int maxDepth) {
             TTEntry entry;
             if (tt_.probe(Zobrist::computeHash(board), entry)) {
                 info.bestMove = entry.bestMove;
+            }
+        }
+
+        // Check elapsed time after each completed depth iteration
+        if (timeLimitMs > 0) {
+            auto now = std::chrono::steady_clock::now();
+            auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - startTime).count();
+
+            // If we've used more than 50% of allocated time, the next depth will
+            // likely take 3-4x longer and exceed the budget. Stop safely now!
+            if (elapsedMs >= timeLimitMs / 2) {
+                break;
             }
         }
 
