@@ -21,7 +21,7 @@
 extern "C" {
 #endif
 
-#define CHESS_API_VERSION 1
+#define CHESS_API_VERSION 2 /* 2: the search callback gained 'pv' */
 
 /* Values outside these ranges are clamped, not rejected */
 #define CHESS_MIN_TT_MB 1
@@ -61,13 +61,18 @@ typedef struct ChessEngine ChessEngine;
  *   nodes       positions visited so far (double: exact in JavaScript up to 2^53)
  *   elapsed_ms  time since the search started
  *   best_move   UCI notation, valid only during the callback
+ *   pv          principal variation: space-separated UCI moves, legal in sequence from
+ *               the searched position, starting with best_move and at most
+ *               min(depth, 32) moves long ("" only if best_move fails that check, which
+ *               a corrupt cache entry could cause); valid only during the callback
  *
  * The callback must not throw. A JavaScript exception unwinds WebAssembly without
  * running any C++ cleanup: the handle then returns CHESS_ERR_BUSY forever and cannot be
  * destroyed. JavaScript callers must therefore catch everything inside the callback; if
  * one does escape, discard the module (terminate the worker). */
 typedef void (*ChessSearchCallback)(void* user_data, int depth, int score_cp, int mate,
-                                    double nodes, double elapsed_ms, const char* best_move);
+                                    double nodes, double elapsed_ms, const char* best_move,
+                                    const char* pv);
 
 int chess_api_version(void);
 

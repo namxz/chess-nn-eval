@@ -2,6 +2,7 @@
 
 #include <cstring>
 #include <limits>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -17,12 +18,20 @@ struct Report {
     double nodes;
     double elapsedMs;
     std::string bestMove;
+    std::string pv;
 };
 
 void collect(void* userData, int depth, int scoreCp, int mate, double nodes, double elapsedMs,
-             const char* bestMove) {
+             const char* bestMove, const char* pv) {
     static_cast<std::vector<Report>*>(userData)->push_back(
-        {depth, scoreCp, mate, nodes, elapsedMs, bestMove});
+        {depth, scoreCp, mate, nodes, elapsedMs, bestMove, pv});
+}
+
+std::vector<std::string> splitMoves(const std::string& text) {
+    std::vector<std::string> moves;
+    std::istringstream stream(text);
+    for (std::string move; stream >> move;) moves.push_back(move);
+    return moves;
 }
 
 constexpr const char* START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
@@ -46,6 +55,7 @@ protected:
 };
 
 TEST_F(EngineApiTest, StartsFromInitialPosition) {
+    EXPECT_EQ(CHESS_API_VERSION, 2);
     EXPECT_EQ(chess_api_version(), CHESS_API_VERSION);
     EXPECT_STREQ(chess_fen(engine), START);
     EXPECT_EQ(chess_status(engine), CHESS_STATUS_ONGOING);
@@ -141,6 +151,32 @@ TEST_F(EngineApiTest, ReportsEveryDepthInOrder) {
     EXPECT_STREQ(chess_fen(engine), START);
 }
 
+TEST_F(EngineApiTest, ReportsPlayablePvAtEveryDepth) {
+    const char* kiwipete = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1";
+    ASSERT_EQ(chess_set_fen(engine, kiwipete), CHESS_OK);
+    ASSERT_EQ(chess_search(engine, 4, 0, collect, &reports), CHESS_OK);
+    ASSERT_EQ(reports.size(), 4u);
+
+    for (const Report& report : reports) {
+        const std::vector<std::string> pv = splitMoves(report.pv);
+        ASSERT_FALSE(pv.empty()) << "depth " << report.depth;
+        EXPECT_EQ(pv.front(), report.bestMove) << "depth " << report.depth;
+        EXPECT_LE(pv.size(), static_cast<size_t>(report.depth));
+        EXPECT_EQ(report.pv.find("  "), std::string::npos);  // Single spaces only
+
+        // Replaying the line on a second engine accepts every move
+        ChessEngine* replay = chess_create(1);
+        ASSERT_NE(replay, nullptr);
+        ASSERT_EQ(chess_set_fen(replay, kiwipete), CHESS_OK);
+        for (const std::string& move : pv) {
+            EXPECT_EQ(chess_apply_move(replay, move.c_str()), CHESS_OK)
+                << "depth " << report.depth << ": " << report.pv;
+        }
+        chess_destroy(replay);
+    }
+    EXPECT_STREQ(chess_fen(engine), kiwipete);
+}
+
 TEST_F(EngineApiTest, ClampsSearchDepth) {
     ASSERT_EQ(chess_search(engine, -5, 0, collect, &reports), CHESS_OK);
     ASSERT_EQ(reports.size(), 1u);
@@ -188,7 +224,8 @@ TEST_F(EngineApiTest, OnlyQueriesWorkInsideCallback) {
         int calls;
     } context{engine, 0};
 
-    auto onDepth = [](void* userData, int, int, int, double, double, const char* bestMove) {
+    auto onDepth = [](void* userData, int, int, int, double, double, const char* bestMove,
+                      const char*) {
         auto* ctx = static_cast<Context*>(userData);
         ++ctx->calls;
         const std::string move = bestMove;
@@ -208,7 +245,9 @@ TEST_F(EngineApiTest, OnlyQueriesWorkInsideCallback) {
 }
 
 TEST_F(EngineApiTest, ExceptionsDoNotCrossTheBoundary) {
-    auto throwing = [](void*, int, int, int, double, double, const char*) { throw 1; };
+    auto throwing = [](void*, int, int, int, double, double, const char*, const char*) {
+        throw 1;
+    };
     EXPECT_EQ(chess_search(engine, 2, 0, throwing, nullptr), CHESS_ERR_INTERNAL);
     EXPECT_EQ(chess_new_game(engine), CHESS_OK);  // Not left busy
 }
@@ -224,6 +263,7 @@ TEST_F(EngineApiTest, PlaysGameToCheckmate) {
     EXPECT_EQ(reports.back().mate, 1);
     play({reports.back().bestMove});
 
+    EXPECT_EQ(reports.back().pv, "h5f7");  // Nothing follows mate
     EXPECT_EQ(chess_status(engine), CHESS_STATUS_CHECKMATE);
     EXPECT_EQ(chess_in_check(engine), 1);
     EXPECT_STREQ(chess_legal_moves(engine), "");

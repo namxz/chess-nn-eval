@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <string>
+#include <vector>
 
 #include "../include/engine_session.hpp"
 
@@ -51,6 +52,16 @@ const char* guardedText(ChessEngine* engine, Producer producer) noexcept {
     } catch (...) {
         return nullptr;
     }
+}
+
+// Moves in UCI notation, separated by single spaces
+std::string joinUci(const std::vector<Move>& moves) {
+    std::string joined;
+    for (const Move& m : moves) {
+        if (!joined.empty()) joined += ' ';
+        joined += EngineSession::moveToUci(m);
+    }
+    return joined;
 }
 
 // Signed distance to mate in full moves, or 0 if 'score' is not a mate score
@@ -154,8 +165,10 @@ int chess_search(ChessEngine* engine, int depth, int time_ms, ChessSearchCallbac
             const std::chrono::duration<double, std::milli> elapsed =
                 std::chrono::steady_clock::now() - start;
             const std::string bestMove = EngineSession::moveToUci(info.bestMove);
+            const std::string pv = joinUci(info.pv);
             on_depth(user_data, info.depth, info.score, mateInMoves(info.score),
-                     static_cast<double>(info.nodes), elapsed.count(), bestMove.c_str());
+                     static_cast<double>(info.nodes), elapsed.count(), bestMove.c_str(),
+                     pv.c_str());
         };
         session.search(std::clamp(depth, CHESS_MIN_DEPTH, CHESS_MAX_DEPTH), time_ms, report);
         return CHESS_OK;

@@ -105,8 +105,12 @@ void UCI::handleGo(const std::string& args, std::ostream& out) {
     SearchInfo info = session_.search(depth, timeLimitMs);
 
     // Print UCI info output
-    out << "info depth " << info.depth << " score cp " << info.score << " nodes " << info.nodes
-        << "\n";
+    out << "info depth " << info.depth << " score cp " << info.score << " nodes " << info.nodes;
+    if (!info.pv.empty()) {
+        out << " pv";
+        for (const Move& m : info.pv) out << ' ' << moveToUci(m);
+    }
+    out << "\n";
 
     // Output best move to GUI
     out << "bestmove " << moveToUci(info.bestMove) << "\n" << std::flush;
