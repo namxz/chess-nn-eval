@@ -8,11 +8,18 @@
 #include "move.hpp"
 
 
+inline constexpr const char* STARTING_FEN =
+    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+
 class Board {
    public:
     Board();
 
     void setStartingPosition();
+
+    // Strictly validates 'fen' (the two counters may be omitted). Never throws on
+    // malformed input: returns false and leaves the board unchanged.
+    // Castling rights without the matching king and rook are dropped.
     bool setFen(const std::string& fen);
     std::string toFen() const;
 
@@ -47,4 +54,8 @@ class Board {
     int fullmoveNumber_{1};
 
     void clear();
+    bool parseFen(const std::string& fen);
+    bool parsePlacement(const std::string& placement);
+    bool parseCastling(const std::string& castling);
+    bool parseEnPassant(const std::string& ep);
 };

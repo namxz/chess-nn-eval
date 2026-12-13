@@ -37,7 +37,7 @@ TEST(UCITest, HandshakeAndSync) {
     std::string response = uciOut.str();
 
     EXPECT_NE(response.find("id name chess-nn-eval"), std::string::npos);
-    EXPECT_NE(response.find("id author kymahns"), std::string::npos);
+    EXPECT_NE(response.find("id author namxs-dev"), std::string::npos);
     EXPECT_NE(response.find("uciok"), std::string::npos);
 
     // Test 'isready' command

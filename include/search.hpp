@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <vector>
 
 #include "board.hpp"
@@ -35,6 +36,9 @@ struct SearchInfo {
     long nodes{0};    // Total nodes visited
 };
 
+// Invoked after each completed iterative deepening depth
+using DepthCallback = std::function<void(const SearchInfo&)>;
+
 // -----------------------------------------------------------------------------
 // Search engine
 // -----------------------------------------------------------------------------
@@ -47,7 +51,10 @@ public:
     // Iterative deepening entry point — searches to maxDepth
     // gameHistory holds Zobrist hashes from the game to detect repetition draws
     SearchInfo think(Board& board, int maxDepth, const std::vector<Key>& gameHistory = {},
-                     long long timeLimitMs = 0);
+                     long long timeLimitMs = 0, const DepthCallback& onDepth = {});
+
+    // Forgets the move ordering statistics gathered by previous searches
+    void clear();
 
 private:
     TranspositionTable& tt_;

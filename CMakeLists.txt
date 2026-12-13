@@ -12,26 +12,34 @@ else()
     add_compile_options(-Wall -Wextra -Wpedantic -Werror)
 endif()
 
-# Engine library — everything except main.cpp
-# Tests link against this instead of the executable
-add_library(chess_engine_lib STATIC
+# Core library — board, search, evaluation and EngineSession
+# Free of console and file I/O so that it can also target WebAssembly
+add_library(chess_core STATIC
     src/bitboard.cpp
     src/board.cpp
     src/movegen.cpp
     src/zobrist.cpp
     src/search.cpp
     src/evaluate.cpp
-    src/uci.cpp
+    src/engine_session.cpp
     src/nn/network.cpp
 )
 
-target_include_directories(chess_engine_lib PUBLIC
+target_include_directories(chess_core PUBLIC
     ${PROJECT_SOURCE_DIR}/include
 )
 
+# Native library — adds the UCI adapter and weights file loading
+# Tests link against this instead of the executable
+add_library(chess_native STATIC
+    src/uci.cpp
+    src/nn/network_file.cpp
+)
+target_link_libraries(chess_native PUBLIC chess_core)
+
 # Main executable — links the library, provides the entry point
 add_executable(chess_nn_eval src/main.cpp)
-target_link_libraries(chess_nn_eval PRIVATE chess_engine_lib)
+target_link_libraries(chess_nn_eval PRIVATE chess_native)
 
 # Unit tests — pulled in automatically via FetchContent
 option(BUILD_TESTS "Build unit tests" ON)
@@ -56,10 +64,11 @@ if (BUILD_TESTS)
         tests/test_search.cpp
         tests/test_nn.cpp
         tests/test_uci.cpp
+        tests/test_engine_session.cpp
     )
 
     target_link_libraries(chess_tests PRIVATE
-        chess_engine_lib
+        chess_native
         GTest::gtest_main
     )
 

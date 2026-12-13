@@ -371,11 +371,26 @@ int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply,
 }
 
 // =============================================================================
+// clear() — resets killer moves and history heuristic for a new game
+// =============================================================================
+
+void Search::clear() {
+    for (auto& plyKillers : killers_) {
+        for (Move& m : plyKillers) m = Move{};
+    }
+    for (auto& byFrom : history_) {
+        for (auto& byTo : byFrom) {
+            for (int& score : byTo) score = 0;
+        }
+    }
+}
+
+// =============================================================================
 // think() — Iterative deepening search up to maxDepth
 // =============================================================================
 
 SearchInfo Search::think(Board& board, int maxDepth, const std::vector<Key>& gameHistory,
-                         long long timeLimitMs) {
+                         long long timeLimitMs, const DepthCallback& onDepth) {
     nodes_ = 0;
     historyKeys_ = gameHistory;
     SearchInfo info;
@@ -402,6 +417,8 @@ SearchInfo Search::think(Board& board, int maxDepth, const std::vector<Key>& gam
                 info.bestMove = entry.bestMove;
             }
         }
+
+        if (onDepth) onDepth(info);
 
         // Check elapsed time after each completed depth iteration
         if (timeLimitMs > 0) {

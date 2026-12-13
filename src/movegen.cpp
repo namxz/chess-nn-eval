@@ -1,6 +1,5 @@
 #include "../include/movegen.hpp"
 #include <algorithm>
-#include <sstream>
 
 // -----------------------------------------------------------------------------
 // Precomputed Attack Tables
