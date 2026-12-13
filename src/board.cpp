@@ -1,6 +1,6 @@
 #include "../include/board.hpp"
 
-#include <sstream>
+#include <algorithm>
 
 #include "../include/movegen.hpp"
 
@@ -207,15 +207,26 @@ bool Board::parseEnPassant(const std::string& ep) {
     return true;
 }
 
+// Returns the next whitespace-delimited field and moves 'pos' past it; empty at the end
+static std::string nextField(const std::string& text, size_t& pos) {
+    constexpr const char* WHITESPACE = " \t\n\v\f\r";
+    size_t start = std::min(text.find_first_not_of(WHITESPACE, pos), text.size());
+    pos = std::min(text.find_first_of(WHITESPACE, start), text.size());
+    return text.substr(start, pos - start);
+}
+
 bool Board::parseFen(const std::string& fen) {
     clear();
 
-    std::istringstream ss(fen);
-    std::string placement, side, castling, ep, counter, extra;
+    size_t pos = 0;
+    const std::string placement = nextField(fen, pos);
+    const std::string side = nextField(fen, pos);
+    const std::string castling = nextField(fen, pos);
+    const std::string ep = nextField(fen, pos);
+    const std::string halfmove = nextField(fen, pos);
+    const std::string fullmove = nextField(fen, pos);
 
-    if (!(ss >> placement >> side >> castling >> ep)) {
-        return false;  // Invalid FEN format
-    }
+    if (ep.empty()) return false;  // The first four fields are mandatory
 
     if (!parsePlacement(placement)) return false;
 
@@ -225,9 +236,9 @@ bool Board::parseFen(const std::string& fen) {
     if (!parseCastling(castling) || !parseEnPassant(ep)) return false;
 
     // Halfmove Clock & Fullmove Number keep their defaults (0 and 1) if omitted
-    if (ss >> counter && !parseCounter(counter, halfmoveClock_)) return false;
-    if (ss >> counter && !parseCounter(counter, fullmoveNumber_)) return false;
-    if (ss >> extra) return false;
+    if (!halfmove.empty() && !parseCounter(halfmove, halfmoveClock_)) return false;
+    if (!fullmove.empty() && !parseCounter(fullmove, fullmoveNumber_)) return false;
+    if (!nextField(fen, pos).empty()) return false;
 
     // The side that just moved cannot have left its king in check
     return !isInCheck(*this, flip(sideToMove_));

@@ -110,7 +110,7 @@ TEST_F(SearchTest, DetectsRepetitionDraw) {
 
 // -----------------------------------------------------------------------------
 // Test 5: Quiescence stays bounded in tactical positions (classical evaluation)
-// Before captures were ordered, Kiwete alone exceeded 20 million nodes at depth 1.
+// Before captures were ordered, Kiwipete alone exceeded 20 million nodes at depth 1.
 // The limits are node counts, with roughly 3x headroom, so machine speed is irrelevant.
 // -----------------------------------------------------------------------------
 TEST_F(SearchTest, TacticalPositionsStayWithinNodeBound) {

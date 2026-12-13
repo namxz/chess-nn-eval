@@ -93,6 +93,19 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
+### WebAssembly build
+
+Built and tested with Emscripten **7.0.5**; with the [Emscripten SDK](https://emscripten.org/docs/getting_started/downloads.html) active:
+
+```bash
+emcmake cmake -S . -B build/wasm -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build/wasm
+```
+
+This produces `build/wasm/chess-engine.js` (an ES module) and `chess-engine.wasm`, which run in a single-threaded module Web Worker. The C API is documented in `include/engine_api.h`; its TypeScript types are in `wasm/chess-engine.d.ts`.
+
+> **Evaluation:** Web pages should use the classical evaluation (do not load `weights.bin`) until [issue #18](https://github.com/namxs-dev/chess-nn-eval/issues/18) is resolved.
+
 ---
 
 ## Using with a Chess GUI

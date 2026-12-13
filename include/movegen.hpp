@@ -5,6 +5,8 @@
 #include "board.hpp"
 #include "move.hpp"
 #include <array>
+#include <cstddef>
+#include <cstdint>
 
 // -----------------------------------------------------------------------------
 // MoveList — Stack-allocated array for ultra-fast move storage
@@ -12,6 +14,8 @@
 
 class MoveList {
 public:
+    static constexpr size_t MAX_MOVES = 256; // Max legal moves in any chess position is 218
+
     MoveList() = default;
 
     void push_back(Move m) {
@@ -33,7 +37,6 @@ public:
     Move* end() { return moves_.data() + count_; }
 
 private:
-    static constexpr size_t MAX_MOVES = 256; // Max legal moves in any chess position is 218
     std::array<Move, MAX_MOVES> moves_{};
     size_t count_{0};
 };

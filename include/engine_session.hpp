@@ -66,6 +66,9 @@ public:
     // Matches UCI notation against the legal moves; null move if there is no match
     Move parseMove(const std::string& uciMove) const;
 
+    // True while inside search(), i.e. when called from its depth callback
+    bool isSearching() const { return searching_; }
+
     const Board& board() const { return board_; }
     const std::vector<Key>& gameHistory() const { return gameHistory_; }
 

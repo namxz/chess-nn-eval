@@ -12,6 +12,10 @@ CMakeFiles/
 *.a
 *.lib
 
+# WebAssembly build output
+chess-engine.js
+*.wasm
+
 # Neural network weights (generated, not source)
 *.bin
 *.onnx

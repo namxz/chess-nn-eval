@@ -161,6 +161,10 @@ TEST_F(EngineSessionTest, AcceptsFenWithOmittedCounters) {
     EXPECT_EQ(session.fen(), "4k3/8/8/8/8/8/8/4K3 b - - 0 1");
     EXPECT_TRUE(session.setPosition("4k3/8/8/8/8/8/8/4K3 w - - 12"));
     EXPECT_EQ(session.fen(), "4k3/8/8/8/8/8/8/4K3 w - - 12 1");
+
+    // Any run of whitespace separates fields, also around the whole text
+    EXPECT_TRUE(session.setPosition(" \t4k3/8/8/8/8/8/8/4K3  b\n-\r\n- 3 \v\f 9 \n"));
+    EXPECT_EQ(session.fen(), "4k3/8/8/8/8/8/8/4K3 b - - 3 9");
 }
 
 TEST_F(EngineSessionTest, DropsCastlingRightsWithoutKingOrRook) {

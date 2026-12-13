@@ -1,0 +1,16 @@
+[
+  "_malloc",
+  "_free",
+  "_chess_api_version",
+  "_chess_create",
+  "_chess_destroy",
+  "_chess_new_game",
+  "_chess_set_fen",
+  "_chess_apply_move",
+  "_chess_load_weights",
+  "_chess_fen",
+  "_chess_legal_moves",
+  "_chess_status",
+  "_chess_in_check",
+  "_chess_search"
+]

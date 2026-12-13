@@ -29,6 +29,41 @@ target_include_directories(chess_core PUBLIC
     ${PROJECT_SOURCE_DIR}/include
 )
 
+# WebAssembly module — the C API over the core library, for a Web Worker.
+# Single-threaded; everything below this block is native only
+if (EMSCRIPTEN)
+    set(API_EXPORTS ${PROJECT_SOURCE_DIR}/src/engine_api_exports.json)
+
+    add_executable(chess_wasm src/engine_api.cpp)
+    target_link_libraries(chess_wasm PRIVATE chess_core)
+    target_compile_options(chess_core PRIVATE -O3)
+    target_compile_options(chess_wasm PRIVATE -O3)
+
+    # STACK_SIZE: the deepest line is 64 alphaBeta + 12 quiesce frames. Measured use is
+    # 42 KB at depth 12 (about 1.8 KB per ply), so a full line needs roughly 140 KB: too
+    # much for the 64 KB default. 1 MB leaves about 7x headroom
+    target_link_options(chess_wasm PRIVATE
+        -O3
+        --no-entry
+        -sMODULARIZE=1
+        -sEXPORT_ES6=1
+        -sEXPORT_NAME=createChessEngine
+        -sENVIRONMENT=worker
+        -sFILESYSTEM=0
+        -sALLOW_MEMORY_GROWTH=1
+        -sALLOW_TABLE_GROWTH=1
+        -sSTACK_SIZE=1048576
+        -sEXPORTED_FUNCTIONS=@${API_EXPORTS}
+        -sEXPORTED_RUNTIME_METHODS=ccall,UTF8ToString,addFunction,removeFunction,HEAPU8
+    )
+    set_target_properties(chess_wasm PROPERTIES
+        OUTPUT_NAME chess-engine
+        SUFFIX .js
+        LINK_DEPENDS ${API_EXPORTS}
+    )
+    return()
+endif()
+
 # Native library — adds the UCI adapter and weights file loading
 # Tests link against this instead of the executable
 add_library(chess_native STATIC
@@ -65,6 +100,8 @@ if (BUILD_TESTS)
         tests/test_nn.cpp
         tests/test_uci.cpp
         tests/test_engine_session.cpp
+        tests/test_engine_api.cpp
+        src/engine_api.cpp
     )
 
     target_link_libraries(chess_tests PRIVATE

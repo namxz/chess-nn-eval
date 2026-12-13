@@ -32,11 +32,11 @@ TEST(BoardTest, StartingPositionFenRoundtrip) {
 
 TEST(BoardTest, ComplexFenParsing) {
     Board board;
-    // Famous "Kiwete" chess test position
-    const std::string kiweteFen = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1";
+    // Famous "Kiwipete" chess test position
+    const std::string kiwipeteFen = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1";
 
-    EXPECT_TRUE(board.setFen(kiweteFen));
-    EXPECT_EQ(board.toFen(), kiweteFen);
+    EXPECT_TRUE(board.setFen(kiwipeteFen));
+    EXPECT_EQ(board.toFen(), kiwipeteFen);
 
     EXPECT_EQ(board.sideToMove(), Colour::WHITE);
     EXPECT_EQ(board.castlingRights(), CastlingRights::ALL);
