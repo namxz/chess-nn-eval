@@ -2,8 +2,9 @@
 
 #include <algorithm>
 #include <cmath>
-#include <fstream>
-#include <iostream>
+#include <cstring>
+
+#include "../../include/search.hpp"
 
 namespace NN {
 
@@ -68,65 +69,51 @@ int Network::evaluate(const Board& board) const {
         output += hidden[h] * l2Weights_[h];
     }
 
-    // 6. Convert to integer centipawns from side-to-move's perspective
+    // 6. Extreme weights can still overflow: keep the result castable to int and
+    //    distinguishable from a mate score
+    constexpr float MAX_EVAL = static_cast<float>(Score::MATE_BOUND - 1);
+    if (std::isnan(output)) output = 0.0f;
+    output = std::clamp(output, -MAX_EVAL, MAX_EVAL);
+
+    // 7. Convert to integer centipawns from side-to-move's perspective
     int scoreCp = static_cast<int>(std::round(output));
     return (board.sideToMove() == Colour::WHITE) ? scoreCp : -scoreCp;
 }
 
 // =============================================================================
-// Weight Loader: Reads raw binary weights.bin file exported from Python
+// Weight Loader: Parses the weights.bin layout exported from Python
 // =============================================================================
 
-bool Network::load(const std::string& path) {
-    isLoaded_ = false;
+LoadResult Network::loadFromMemory(const void* data, size_t size) {
+    // Everything is validated before any member is written
+    uint32_t header[2]{};  // Magic, version
+    if (data == nullptr || size < sizeof(header)) return LoadResult::BAD_SIZE;
 
-    std::ifstream file(path, std::ios::binary);
-    if (!file.is_open()) {
-        std::cerr << "[NN] Info: Could not open weights file at '" << path
-                  << "'. Falling back to classical evaluation.\n";
-        return false;
+    const auto* bytes = static_cast<const unsigned char*>(data);
+    std::memcpy(header, bytes, sizeof(header));
+    if (header[0] != MAGIC_HEADER) return LoadResult::BAD_MAGIC;
+    if (header[1] != WEIGHTS_VERSION) return LoadResult::BAD_VERSION;
+    if (size != WEIGHTS_FILE_SIZE) return LoadResult::BAD_SIZE;
+    bytes += sizeof(header);
+
+    // memcpy rather than a cast: the buffer may not be aligned for float
+    for (size_t offset = 0; offset < size - sizeof(header); offset += sizeof(float)) {
+        float value = 0.0f;
+        std::memcpy(&value, bytes + offset, sizeof(value));
+        if (!std::isfinite(value)) return LoadResult::BAD_VALUE;
     }
 
-    // 1. Validate magic header ("NNEV")
-    uint32_t magic = 0;
-    file.read(reinterpret_cast<char*>(&magic), sizeof(magic));
-    if (magic != MAGIC_HEADER) {
-        std::cerr << "[NN] Error: Invalid weights file magic header in '" << path << "'.\n";
-        return false;
-    }
-
-    // 2. Validate version
-    uint32_t version = 0;
-    file.read(reinterpret_cast<char*>(&version), sizeof(version));
-    if (version != WEIGHTS_VERSION) {
-        std::cerr << "[NN] Error: Weights version mismatch (got " << version
-                  << ", expected " << WEIGHTS_VERSION << ") in '" << path << "'.\n";
-        return false;
-    }
-
-    // 3. Read Layer 1 weights (768 x 128 floats = 98,304 floats)
-    file.read(reinterpret_cast<char*>(l1Weights_.data()),
-              l1Weights_.size() * sizeof(float));
-
-    // 4. Read Layer 1 biases (128 floats)
-    file.read(reinterpret_cast<char*>(l1Biases_.data()),
-              l1Biases_.size() * sizeof(float));
-
-    // 5. Read Layer 2 weights (128 x 1 floats = 128 floats)
-    file.read(reinterpret_cast<char*>(l2Weights_.data()),
-              l2Weights_.size() * sizeof(float));
-
-    // 6. Read Layer 2 bias (1 float)
-    file.read(reinterpret_cast<char*>(&l2Bias_), sizeof(float));
-
-    // 7. Verify all bytes were read successfully
-    if (!file.good()) {
-        std::cerr << "[NN] Error: Corrupted or truncated weights file in '" << path << "'.\n";
-        return false;
-    }
+    auto read = [&bytes](float* dst, size_t count) {
+        std::memcpy(dst, bytes, count * sizeof(float));
+        bytes += count * sizeof(float);
+    };
+    read(l1Weights_.data(), l1Weights_.size());
+    read(l1Biases_.data(), l1Biases_.size());
+    read(l2Weights_.data(), l2Weights_.size());
+    read(&l2Bias_, 1);
 
     isLoaded_ = true;
-    std::cout << "[NN] Successfully loaded neural network weights from '" << path << "'.\n";
-    return true;
+    return LoadResult::OK;
 }
+
 } // namespace NN

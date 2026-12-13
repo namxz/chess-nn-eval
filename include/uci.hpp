@@ -2,16 +2,13 @@
 
 #include <iostream>
 #include <string>
+#include <vector>
 
-#include "board.hpp"
-#include "move.hpp"
-#include "network.hpp"
-#include "search.hpp"
-#include "tt.hpp"
+#include "engine_session.hpp"
 
 // =============================================================================
 // UCI Protocol Engine
-// Handles bidirectional communication between Chess GUIs and engine components
+// Thin text adapter between Chess GUIs and an EngineSession
 // =============================================================================
 
 class UCI {
@@ -25,23 +22,19 @@ public:
     void processCommand(const std::string& line, std::ostream& out = std::cout);
 
     // Utility: converts a Move to UCI string notation (e.g. "e2e4", "e7e8q")
-    static std::string moveToUci(Move m);
+    static std::string moveToUci(Move m) { return EngineSession::moveToUci(m); }
 
     // Utility: parses a UCI string into a legal Move on the current board
-    Move parseMove(const std::string& moveStr) const;
-    
-    // Getter for game history
-    const std::vector<Key>& gameHistory() const { return gameHistory_; }
+    Move parseMove(const std::string& moveStr) const { return session_.parseMove(moveStr); }
 
-    const Board& board() const { return board_; }
+    // Getter for game history
+    const std::vector<Key>& gameHistory() const { return session_.gameHistory(); }
+
+    const Board& board() const { return session_.board(); }
     bool isQuit() const { return quit_; }
 
 private:
-    Board board_;
-    TranspositionTable tt_{16}; // 16 MB Transposition Table
-    NN::Network nn_;
-    Search search_{tt_, &nn_};
-    std::vector<Key> gameHistory_{};
+    EngineSession session_;
     bool quit_{false};
 
     void handlePosition(const std::string& args);

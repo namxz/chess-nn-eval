@@ -25,3 +25,37 @@ jobs:
 
       - name: Run tests
         run: ctest --test-dir build --output-on-failure
+
+  build-wasm:
+    runs-on: ubuntu-latest
+    env:
+      EMSDK_VERSION: 7.0.5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: sudo apt-get install -y cmake ninja-build
+
+      - name: Install Emscripten
+        run: |
+          git clone --depth 1 --branch "$EMSDK_VERSION" https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install "$EMSDK_VERSION"
+          "$RUNNER_TEMP/emsdk/emsdk" activate "$EMSDK_VERSION"
+
+      - name: Build
+        run: |
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          emcmake cmake -S . -B build/wasm -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/wasm
+
+      - name: Upload module
+        uses: actions/upload-artifact@v4
+        with:
+          name: chess-engine-wasm
+          path: |
+            build/wasm/chess-engine.js
+            build/wasm/chess-engine.wasm
+            wasm/chess-engine.d.ts
+          if-no-files-found: error

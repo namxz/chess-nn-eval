@@ -1,10 +1,8 @@
 #include "../include/board.hpp"
 
-#include <cctype>
-#include <sstream>
+#include <algorithm>
 
-
-const std::string STARTING_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+#include "../include/movegen.hpp"
 
 Board::Board() {
     clear();
@@ -118,58 +116,132 @@ static char pieceToChar(Piece p) {
 void Board::setStartingPosition() { setFen(STARTING_FEN); }
 
 bool Board::setFen(const std::string& fen) {
-    clear();
+    Board next = *this;
+    if (!next.parseFen(fen)) return false;
+    *this = next;
+    return true;
+}
 
-    std::istringstream ss(fen);
-    std::string placement, side, castling, ep, halfmove, fullmove;
-
-    if (!(ss >> placement >> side >> castling >> ep)) {
-        return false;  // Invalid FEN format
+// Parses a non-negative decimal counter without throwing (at most 4 digits)
+static bool parseCounter(const std::string& text, int& value) {
+    if (text.empty() || text.size() > 4) return false;
+    value = 0;
+    for (char c : text) {
+        if (c < '0' || c > '9') return false;
+        value = value * 10 + (c - '0');
     }
+    return true;
+}
 
-    // 1. Piece Placement
+bool Board::parsePlacement(const std::string& placement) {
     int rank = 7;  // Start at rank 8 (top row)
     int file = 0;  // Start at file A
 
     for (char c : placement) {
         if (c == '/') {
+            if (file != 8 || rank == 0) return false;
             rank--;
             file = 0;
-        } else if (std::isdigit(static_cast<unsigned char>(c))) {
+        } else if (c >= '1' && c <= '8') {
             file += (c - '0');  // Skip empty squares
+            if (file > 8) return false;
         } else {
             Piece p = charToPiece(c);
-            if (p != Piece::NONE && rank >= 0 && rank < 8 && file >= 0 && file < 8) {
-                putPiece(p, makeSquare(file, rank));
-                file++;
-            }
+            if (p == Piece::NONE || file >= 8) return false;
+            if (typeOf(p) == PieceType::PAWN && (rank == 0 || rank == 7)) return false;
+            putPiece(p, makeSquare(file, rank));
+            file++;
         }
     }
+    if (rank != 0 || file != 8) return false;
 
-    // 2. Active Color
+    for (Colour c : {Colour::WHITE, Colour::BLACK}) {
+        if (popcount(pieces(c, PieceType::KING)) != 1) return false;
+        if (popcount(pieces(c, PieceType::PAWN)) > 8 || popcount(pieces(c)) > 16) return false;
+    }
+    return true;
+}
+
+bool Board::parseCastling(const std::string& castling) {
+    if (castling == "-") return true;
+
+    CastlingRights seen = CastlingRights::NONE;
+    for (char c : castling) {
+        bool white = (c == 'K' || c == 'Q');
+        bool kingside = (c == 'K' || c == 'k');
+        if (!white && c != 'k' && c != 'q') return false;
+
+        CastlingRights right = white ? (kingside ? CastlingRights::WHITE_OO : CastlingRights::WHITE_OOO)
+                                     : (kingside ? CastlingRights::BLACK_OO : CastlingRights::BLACK_OOO);
+        if ((seen & right) != CastlingRights::NONE) return false;
+        seen |= right;
+
+        // A right without its king and rook at home would let castling create a rook
+        int rank = white ? 0 : 7;
+        Colour us = white ? Colour::WHITE : Colour::BLACK;
+        if (pieceAt(makeSquare(4, rank)) == makePiece(us, PieceType::KING) &&
+            pieceAt(makeSquare(kingside ? 7 : 0, rank)) == makePiece(us, PieceType::ROOK)) {
+            castling_ |= right;
+        }
+    }
+    return true;
+}
+
+// The square must be the one an enemy pawn just skipped with a double push
+bool Board::parseEnPassant(const std::string& ep) {
+    if (ep == "-") return true;
+
+    bool whiteToMove = (sideToMove_ == Colour::WHITE);
+    if (ep.size() != 2 || ep[0] < 'a' || ep[0] > 'h' || ep[1] != (whiteToMove ? '6' : '3')) {
+        return false;
+    }
+
+    int file = ep[0] - 'a';
+    Piece pushedPawn = makePiece(flip(sideToMove_), PieceType::PAWN);
+    if (pieceAt(makeSquare(file, whiteToMove ? 4 : 3)) != pushedPawn ||
+        pieceAt(makeSquare(file, whiteToMove ? 5 : 2)) != Piece::NONE ||
+        pieceAt(makeSquare(file, whiteToMove ? 6 : 1)) != Piece::NONE) {
+        return false;
+    }
+    epSquare_ = makeSquare(file, whiteToMove ? 5 : 2);
+    return true;
+}
+
+// Returns the next whitespace-delimited field and moves 'pos' past it; empty at the end
+static std::string nextField(const std::string& text, size_t& pos) {
+    constexpr const char* WHITESPACE = " \t\n\v\f\r";
+    size_t start = std::min(text.find_first_not_of(WHITESPACE, pos), text.size());
+    pos = std::min(text.find_first_of(WHITESPACE, start), text.size());
+    return text.substr(start, pos - start);
+}
+
+bool Board::parseFen(const std::string& fen) {
+    clear();
+
+    size_t pos = 0;
+    const std::string placement = nextField(fen, pos);
+    const std::string side = nextField(fen, pos);
+    const std::string castling = nextField(fen, pos);
+    const std::string ep = nextField(fen, pos);
+    const std::string halfmove = nextField(fen, pos);
+    const std::string fullmove = nextField(fen, pos);
+
+    if (ep.empty()) return false;  // The first four fields are mandatory
+
+    if (!parsePlacement(placement)) return false;
+
+    if (side != "w" && side != "b") return false;
     sideToMove_ = (side == "w") ? Colour::WHITE : Colour::BLACK;
 
-    // 3. Castling Rights
-    castling_ = CastlingRights::NONE;
-    if (castling.find('K') != std::string::npos) castling_ |= CastlingRights::WHITE_OO;
-    if (castling.find('Q') != std::string::npos) castling_ |= CastlingRights::WHITE_OOO;
-    if (castling.find('k') != std::string::npos) castling_ |= CastlingRights::BLACK_OO;
-    if (castling.find('q') != std::string::npos) castling_ |= CastlingRights::BLACK_OOO;
+    if (!parseCastling(castling) || !parseEnPassant(ep)) return false;
 
-    // 4. En Passant Square
-    if (ep != "-" && ep.length() == 2) {
-        int epFile = ep[0] - 'a';
-        int epRank = ep[1] - '1';
-        if (epFile >= 0 && epFile < 8 && epRank >= 0 && epRank < 8) {
-            epSquare_ = makeSquare(epFile, epRank);
-        }
-    }
+    // Halfmove Clock & Fullmove Number keep their defaults (0 and 1) if omitted
+    if (!halfmove.empty() && !parseCounter(halfmove, halfmoveClock_)) return false;
+    if (!fullmove.empty() && !parseCounter(fullmove, fullmoveNumber_)) return false;
+    if (!nextField(fen, pos).empty()) return false;
 
-    // 5. Halfmove Clock & Fullmove Number (optional defaults if omitted)
-    halfmoveClock_ = (ss >> halfmove) ? std::stoi(halfmove) : 0;
-    fullmoveNumber_ = (ss >> fullmove) ? std::stoi(fullmove) : 1;
-
-    return true;
+    // The side that just moved cannot have left its king in check
+    return !isInCheck(*this, flip(sideToMove_));
 }
 
 std::string Board::toFen() const {
@@ -248,6 +320,13 @@ void Board::makeMove(Move m) {
 
     Piece movingPiece = pieceAt(from);
     if (movingPiece == Piece::NONE) return;
+
+    // Halfmove clock: reset by captures and pawn moves, otherwise advanced
+    if (typeOf(movingPiece) == PieceType::PAWN || pieceAt(to) != Piece::NONE) {
+        halfmoveClock_ = 0;
+    } else {
+        halfmoveClock_++;
+    }
 
     // 1. Remove piece from source square
     removePiece(from);

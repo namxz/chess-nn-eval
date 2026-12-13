@@ -145,6 +145,24 @@ namespace {
 constexpr int kMvvLvaVictim[6]   = { 100, 200, 300, 400, 500, 600 };
 constexpr int kMvvLvaAttacker[6] = {   1,   2,   3,   4,   5,   6 };
 
+// Stable insertion sort, best first. Unlike std::sort, equal scores keep their order,
+// so every compiler searches the same tree; each move is scored only once
+template <typename Score>
+void orderMoves(MoveList& moves, Score scoreOf) {
+    std::array<int, MoveList::MAX_MOVES> scores;
+    for (size_t i = 0; i < moves.size(); ++i) {
+        Move m = moves[i];
+        int score = scoreOf(m);
+        size_t j = i;
+        for (; j > 0 && scores[j - 1] < score; --j) {
+            moves[j] = moves[j - 1];
+            scores[j] = scores[j - 1];
+        }
+        moves[j] = m;
+        scores[j] = score;
+    }
+}
+
 }  // namespace
 
 int Search::scoreMove(const Board& board, const Move& m,
@@ -175,39 +193,71 @@ int Search::scoreMove(const Board& board, const Move& m,
 // quiesce() — captures-only search to avoid the horizon effect
 // =============================================================================
 
-int Search::quiesce(Board& board, int alpha, int beta, int ply) {
+namespace {
+
+// Delta pruning: the most a capture is assumed to gain beyond the captured piece
+constexpr int kDeltaMargin = 200;
+
+// Piece captured by a move (en passant takes a pawn that is not on the target square)
+PieceType capturedType(const Board& board, const Move& m) {
+    if (m.flag() == MoveFlag::EN_PASSANT) return PieceType::PAWN;
+    return typeOf(board.pieceAt(m.to()));
+}
+
+// MVV-LVA priority, counting a promotion as winning the new piece; quiet moves get 0
+int tacticalScore(const Board& board, const Move& m) {
+    int gain = 0;
+    PieceType victim = capturedType(board, m);
+    if (victim != PieceType::NONE) gain += kMvvLvaVictim[static_cast<int>(victim)];
+    if (m.isPromotion()) gain += kMvvLvaVictim[static_cast<int>(m.promotionPieceType())];
+    if (gain == 0) return 0;
+    return gain - kMvvLvaAttacker[static_cast<int>(typeOf(board.pieceAt(m.from())))];
+}
+
+}  // namespace
+
+int Search::quiesce(Board& board, int alpha, int beta, int ply, int pliesLeft) {
     ++nodes_;
 
-    if (ply >= 64) return evaluate(board);
-
+    MoveList moves;
     bool inCheck = isInCheck(board, board.sideToMove());
 
     if (inCheck) {
-        MoveList evasions;
-        generateLegalMoves(board, evasions);
-        if (evasions.size() == 0) return Score::matedIn(ply);
-
-        for (size_t i = 0; i < evasions.size(); ++i) {
-            Board copy = board;
-            copy.makeMove(evasions[i]);
-            int score = -quiesce(copy, -beta, -alpha, ply + 1);
-            if (score >= beta) return beta;
-            if (score > alpha) alpha = score;
-        }
-        return alpha;
+        // Standing pat is not an option in check: search every evasion.
+        // Mate is tested before the cap, so it is always exact and never assumed.
+        // The evaluation at the cap is approximate, as the check is still unresolved
+        generateLegalMoves(board, moves);
+        if (moves.empty()) return Score::matedIn(ply);
+        if (pliesLeft <= 0) return std::clamp(evaluate(board), alpha, beta);
     }
 
-    int standPat = evaluate(board);
-    if (standPat >= beta) return beta;
-    if (standPat > alpha) alpha = standPat;
+    int standPat = 0;
+    if (!inCheck) {
+        standPat = evaluate(board);
+        if (standPat >= beta) return beta;
+        if (standPat > alpha) alpha = standPat;
+        if (pliesLeft <= 0) return alpha;
+        generateCaptures(board, moves);
+    }
 
-    MoveList captures;
-    generateCaptures(board, captures);
+    // The margin is in units of material, which a network's output need not follow
+    bool deltaPruning = !inCheck && !(nn_ && nn_->isLoaded());
 
-    for (size_t i = 0; i < captures.size(); ++i) {
+    orderMoves(moves, [&](const Move& m) { return tacticalScore(board, m); });
+    for (const Move& m : moves) {
         Board copy = board;
-        copy.makeMove(captures[i]);
-        int score = -quiesce(copy, -beta, -alpha, ply + 1);
+        copy.makeMove(m);
+
+        // Skip captures that cannot lift the score to alpha, unless they give check
+        if (deltaPruning && !m.isPromotion()) {
+            int victimValue = kMaterial[static_cast<size_t>(capturedType(board, m))];
+            if (standPat + victimValue + kDeltaMargin <= alpha &&
+                !isInCheck(copy, copy.sideToMove())) {
+                continue;
+            }
+        }
+
+        int score = -quiesce(copy, -beta, -alpha, ply + 1, pliesLeft - 1);
         if (score >= beta) return beta;
         if (score > alpha) alpha = score;
     }
@@ -279,11 +329,7 @@ int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply,
 
     // Move Ordering: if the Transposition Table has a best move for this position,
     Move ttMove = ttEntry.bestMove;
-    std::sort(moves.begin(), moves.end(),
-        [&](const Move& a, const Move& b) {
-            return scoreMove(board, a, ttMove, ply) >
-                   scoreMove(board, b, ttMove, ply);
-        });
+    orderMoves(moves, [&](const Move& m) { return scoreMove(board, m, ttMove, ply); });
 
 
     // Checkmate or stalemate detection
@@ -371,11 +417,26 @@ int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply,
 }
 
 // =============================================================================
+// clear() — resets killer moves and history heuristic for a new game
+// =============================================================================
+
+void Search::clear() {
+    for (auto& plyKillers : killers_) {
+        for (Move& m : plyKillers) m = Move{};
+    }
+    for (auto& byFrom : history_) {
+        for (auto& byTo : byFrom) {
+            for (int& score : byTo) score = 0;
+        }
+    }
+}
+
+// =============================================================================
 // think() — Iterative deepening search up to maxDepth
 // =============================================================================
 
 SearchInfo Search::think(Board& board, int maxDepth, const std::vector<Key>& gameHistory,
-                         long long timeLimitMs) {
+                         long long timeLimitMs, const DepthCallback& onDepth) {
     nodes_ = 0;
     historyKeys_ = gameHistory;
     SearchInfo info;
@@ -402,6 +463,8 @@ SearchInfo Search::think(Board& board, int maxDepth, const std::vector<Key>& gam
                 info.bestMove = entry.bestMove;
             }
         }
+
+        if (onDepth) onDepth(info);
 
         // Check elapsed time after each completed depth iteration
         if (timeLimitMs > 0) {

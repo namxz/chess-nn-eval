@@ -1,76 +1,17 @@
 #include "../include/uci.hpp"
 
+#include <memory>
 #include <sstream>
 
-#include "../include/movegen.hpp"
-#include "../include/zobrist.hpp"
-
 // =============================================================================
-// Constructor: Engine startup & precomputation
+// Constructor: Engine startup
 // =============================================================================
 
 UCI::UCI() {
-    initAttackTables();
-    Zobrist::initKeys();
-    board_.setStartingPosition();
-
     // Attempt to load neural network weights if available in current directory
-    nn_.load("weights.bin");
-}
-
-// =============================================================================
-// moveToUci: Converts internal 16-bit Move to algebraic string (e.g. "e2e4")
-// =============================================================================
-
-std::string UCI::moveToUci(Move m) {
-    if (m.isNull()) return "0000";
-
-    Square from = m.from();
-    Square to = m.to();
-
-    std::string s;
-    s += static_cast<char>('a' + fileOf(from));
-    s += static_cast<char>('1' + rankOf(from));
-    s += static_cast<char>('a' + fileOf(to));
-    s += static_cast<char>('1' + rankOf(to));
-
-    if (m.isPromotion()) {
-        switch (m.promotionPieceType()) {
-            case PieceType::KNIGHT:
-                s += 'n';
-                break;
-            case PieceType::BISHOP:
-                s += 'b';
-                break;
-            case PieceType::ROOK:
-                s += 'r';
-                break;
-            case PieceType::QUEEN:
-                s += 'q';
-                break;
-            default:
-                break;
-        }
-    }
-
-    return s;
-}
-
-// =============================================================================
-// parseMove: Matches incoming UCI string against current legal moves
-// =============================================================================
-
-Move UCI::parseMove(const std::string& moveStr) const {
-    MoveList legalMoves;
-    generateLegalMoves(board_, legalMoves);
-
-    for (size_t i = 0; i < legalMoves.size(); ++i) {
-        if (moveToUci(legalMoves[i]) == moveStr) {
-            return legalMoves[i];
-        }
-    }
-
-    return Move{};  // Null move if invalid or illegal
+    // (on the heap: a network is too large for the stack)
+    auto network = std::make_unique<NN::Network>();
+    if (network->load("weights.bin")) session_.setNetwork(*network);
 }
 
 // =============================================================================
@@ -83,11 +24,9 @@ void UCI::handlePosition(const std::string& args) {
     std::istringstream stream(args);
     std::string token;
     stream >> token;
-    gameHistory_.clear();
 
     if (token == "startpos") {
-        board_.setStartingPosition();
-        gameHistory_.push_back(Zobrist::computeHash(board_));
+        session_.setPosition(STARTING_FEN);
         stream >> token;  // Might be "moves" or EOF
     } else if (token == "fen") {
         std::string fen;
@@ -95,19 +34,14 @@ void UCI::handlePosition(const std::string& args) {
             if (!fen.empty()) fen += " ";
             fen += token;
         }
-        board_.setFen(fen);
-        gameHistory_.push_back(Zobrist::computeHash(board_));
+        if (!session_.setPosition(fen)) return;  // Malformed: keep the current position
     }
 
     // Play move sequence if "moves" was provided
     if (token == "moves") {
         std::string moveStr;
         while (stream >> moveStr) {
-            Move m = parseMove(moveStr);
-            if (!m.isNull()) {
-                board_.makeMove(m);
-                gameHistory_.push_back(Zobrist::computeHash(board_));
-            }
+            session_.applyMove(moveStr);  // Illegal moves are skipped
         }
     }
 }
@@ -151,8 +85,8 @@ void UCI::handleGo(const std::string& args, std::ostream& out) {
     } else if (wtime > 0 || btime > 0) {
         // Tournament time management:
         // Budget = (remaining time / 25) + 3/4 of increment
-        int myTime = (board_.sideToMove() == Colour::WHITE) ? wtime : btime;
-        int myInc  = (board_.sideToMove() == Colour::WHITE) ? winc  : binc;
+        int myTime = (board().sideToMove() == Colour::WHITE) ? wtime : btime;
+        int myInc  = (board().sideToMove() == Colour::WHITE) ? winc  : binc;
 
         timeLimitMs = (myTime / 25) + (myInc * 3 / 4);
 
@@ -168,7 +102,7 @@ void UCI::handleGo(const std::string& args, std::ostream& out) {
         depth = 4;
     }
 
-    SearchInfo info = search_.think(board_, depth, gameHistory_, timeLimitMs);
+    SearchInfo info = session_.search(depth, timeLimitMs);
 
     // Print UCI info output
     out << "info depth " << info.depth << " score cp " << info.score << " nodes " << info.nodes
@@ -189,13 +123,12 @@ void UCI::processCommand(const std::string& line, std::ostream& out) {
 
     if (cmd == "uci") {
         out << "id name chess-nn-eval\n";
-        out << "id author kymahns\n";
+        out << "id author namxs-dev\n";
         out << "uciok\n" << std::flush;
     } else if (cmd == "isready") {
         out << "readyok\n" << std::flush;
     } else if (cmd == "ucinewgame") {
-        tt_.clear();
-        board_.setStartingPosition();
+        session_.newGame();
     } else if (cmd == "setoption") {
         // Ignored: engine currently uses default configuration
     } else if (cmd == "position") {

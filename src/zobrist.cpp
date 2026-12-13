@@ -1,5 +1,6 @@
 #include "../include/zobrist.hpp"
 #include "../include/board.hpp"
+#include <array>
 #include <random>
 
 namespace Zobrist {

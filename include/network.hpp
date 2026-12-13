@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -24,6 +25,14 @@ constexpr size_t INPUT_FEATURES = 768; // 12 pieces * 64 squares
 constexpr size_t HIDDEN_NEURONS = 128; // First dense layer width
 constexpr size_t OUTPUT_NEURONS = 1;   // Scalar score
 
+// Exact byte size of a weights file: magic, version, then both dense layers
+constexpr size_t WEIGHTS_FILE_SIZE =
+    2 * sizeof(uint32_t) +
+    sizeof(float) * (INPUT_FEATURES * HIDDEN_NEURONS + HIDDEN_NEURONS +
+                     HIDDEN_NEURONS * OUTPUT_NEURONS + OUTPUT_NEURONS);
+
+enum class LoadResult { OK, BAD_SIZE, BAD_MAGIC, BAD_VERSION, BAD_VALUE };
+
 // Helper: converts a piece and square into a feature index in range [0, 767]
 constexpr size_t featureIndex(Piece p, Square s) {
     return static_cast<size_t>(p) * 64 + static_cast<size_t>(s);
@@ -33,7 +42,13 @@ class Network {
 public:
     Network() = default;
 
-    // Loads weights from a binary file. Returns true if successfully loaded.
+    // Loads weights from a buffer with the weights.bin layout (any alignment).
+    // NaN and infinite weights are rejected (BAD_VALUE).
+    // On failure the network keeps whatever state it had before.
+    LoadResult loadFromMemory(const void* data, size_t size);
+
+    // Native only: reads a weights file, reports the outcome on the console and
+    // returns true if successfully loaded.
     bool load(const std::string& path);
 
     // Checks if valid weights are loaded and ready for inference
