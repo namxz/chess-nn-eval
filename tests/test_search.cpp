@@ -216,6 +216,12 @@ TEST_F(SearchTest, ReportsPlayablePvAtEveryDepth) {
             expectPlayablePv(root, info);
         });
         EXPECT_GT(reports, 0) << fen;
+        // A real line, not just the best move: rules out a fallback-only PV. The mate
+        // position is exempt, as quiescence finds its mate at depth 1 and the search stops
+        if (!Score::isMateScore(result.score)) {
+            EXPECT_EQ(result.depth, 4) << fen;
+            EXPECT_GE(result.pv.size(), 2u) << fen;
+        }
         expectPlayablePv(root, result);
     }
 }

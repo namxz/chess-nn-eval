@@ -174,6 +174,8 @@ TEST_F(EngineApiTest, ReportsPlayablePvAtEveryDepth) {
         }
         chess_destroy(replay);
     }
+    // The deepest line goes past the best move, so the PV is not just best_move
+    EXPECT_GE(splitMoves(reports.back().pv).size(), 2u) << reports.back().pv;
     EXPECT_STREQ(chess_fen(engine), kiwipete);
 }
 
