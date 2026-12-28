@@ -64,6 +64,9 @@ public:
     // Returns false (table unchanged) during a search or if memory runs out
     bool setHashSize(size_t mb);
     size_t hashEntries() const { return tt_.entryCount(); }
+    // For a front end that lets further searches share it; they must not outlive a call
+    // that resizes or clears it
+    TranspositionTable& table() { return tt_; }
 
     // Static evaluation of the current position, from the side to move's point of view
     int evaluate() { return search_.staticEvaluation(board_); }

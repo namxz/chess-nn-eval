@@ -80,6 +80,13 @@ struct SearchLimits {
     const std::atomic<bool>* stop{nullptr};
     const std::atomic<bool>* ponder{nullptr};
 
+    // Above 0, this search helps another one on the same table: it skips some depths, so
+    // that the two differ, leaves the ageing of the table to the other, and obeys 'stop'
+    // from the first node on, as nobody needs its move
+    int helper{0};
+    // Where to leave the node count now and then, for another thread to read
+    std::atomic<long long>* nodeCounter{nullptr};
+
     // A single time budget: cut off at it, and start no depth past half of it
     static SearchLimits timeLimited(int depth, long long timeLimitMs) {
         if (timeLimitMs <= 0) return {depth, 0, 0};
@@ -158,6 +165,8 @@ private:
     bool aborted_{false};
     const std::atomic<bool>* stop_{nullptr};
     const std::atomic<bool>* ponder_{nullptr};  // Null once the ponder move was played
+    std::atomic<long long>* nodeCounter_{nullptr};
+    int helper_{0};
     bool pondering();
     long long elapsedMs() const;
     bool outOfTime();

@@ -81,8 +81,11 @@ bool Search::pondering() {
 // Called once per node. The clock is read only every 2048 nodes, and never without a
 // limit, so untimed searches stay deterministic
 bool Search::outOfTime() {
+    if (nodeCounter_ && (nodes_ & 1023) == 0) {
+        nodeCounter_->store(nodes_, std::memory_order_relaxed);
+    }
     // Depth 1 is left to finish: it takes no time and gives a searched move
-    if (stop_ && rootDepth_ > 1 && stop_->load(std::memory_order_relaxed)) aborted_ = true;
+    if (stop_ && (rootDepth_ > 1 || helper_ > 0) && stop_->load(std::memory_order_relaxed)) aborted_ = true;
     if (pondering()) return aborted_;
     if (nodeLimit_ > 0 && nodes_ >= nodeLimit_) aborted_ = true;
     if (!aborted_ && hardMs_ > 0 && (nodes_ & 2047) == 0) aborted_ = elapsedMs() >= hardMs_;
@@ -847,6 +850,15 @@ constexpr int kAspirationDepth = 4;    // Earlier scores jump too much to predic
 constexpr int kAspirationWindow = 25;  // Either side of the previous score, then doubled
 constexpr int kAspirationLimit = 400;  // Wider than this, a bound is given up
 
+// Helpers must not all do the same work: each leaves out depths in its own rhythm, runs
+// of 1, 2, 3, ... depths, with 2, 4, 6, ... helpers of different phase for each run length
+bool skipsDepth(int helper, int depth) {
+    int phase = helper - 1;
+    int run = 1;
+    for (; phase >= 2 * run; ++run) phase -= 2 * run;
+    return (depth + phase) / run % 2 != 0;
+}
+
 }  // namespace
 
 int Search::aspirationSearch(Board& board, int depth, int previous) {
@@ -892,6 +904,8 @@ SearchInfo Search::think(Board& board, const SearchLimits& limits,
     nodeLimit_ = limits.nodes;
     stop_ = limits.stop;
     ponder_ = limits.ponder;
+    nodeCounter_ = limits.nodeCounter;
+    helper_ = limits.helper;
     longestNullRun_ = 0;
     singularSearches_ = 0;
     singularNesting_ = 0;
@@ -903,7 +917,7 @@ SearchInfo Search::think(Board& board, const SearchLimits& limits,
     // The line pushes the root itself; twice in the list would shift the side to move
     if (!historyKeys_.empty() && historyKeys_.back() == board.key()) historyKeys_.pop_back();
     accumulator_.computed = false;  // The weights may have changed since the last search
-    tt_.newSearch();
+    if (limits.helper == 0) tt_.newSearch();
 
     // Old statistics fade, and killers belong to the plies of the previous root
     for (auto& byFrom : history_) {
@@ -927,6 +941,7 @@ SearchInfo Search::think(Board& board, const SearchLimits& limits,
 
     // Iterative deepening: search depth 1, then depth 2, up to maxDepth
     for (int depth = 1; depth <= limits.depth; ++depth) {
+        if (limits.helper > 0 && depth > 1 && skipsDepth(limits.helper, depth)) continue;
         rootDepth_ = depth;
         const Move previousBest = info.bestMove;
         const int previousScore = info.score;

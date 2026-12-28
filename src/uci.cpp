@@ -48,7 +48,7 @@ SearchLimits UCI::moveTimeLimits(int depth, long long moveTimeMs) {
 }
 
 // =============================================================================
-// handleSetOption: setoption name <id> value <x>. 'Hash' and 'EvalFile' are supported
+// handleSetOption: setoption name <id> value <x>. 'Hash', 'Threads' and 'EvalFile' are supported
 // =============================================================================
 
 void UCI::handleSetOption(const std::string& args, std::ostream& out) {
@@ -67,6 +67,7 @@ void UCI::handleSetOption(const std::string& args, std::ostream& out) {
         auto network = std::make_unique<NN::Network>();
         if (network->load(value)) {
             session_.setNetwork(*network);
+            pool_.clear();  // What they learnt belongs to the old evaluation
         } else {
             send(out, "info string could not load EvalFile '" + value +
                           "', keeping the current evaluation\n");
@@ -74,16 +75,26 @@ void UCI::handleSetOption(const std::string& args, std::ostream& out) {
         return;
     }
 
-    if (name != "hash") return;
+    if (name != "hash" && name != "threads") return;
     stream >> value;
 
-    long long mb = 0;
+    long long number = 0;
     const char* end = value.data() + value.size();
-    auto [parsed, error] = std::from_chars(value.data(), end, mb);
-    if (error != std::errc{} || parsed != end) return;  // Invalid: keep the current size
+    auto [parsed, error] = std::from_chars(value.data(), end, number);
+    if (error != std::errc{} || parsed != end) return;  // Invalid: keep the current setting
 
-    mb = std::clamp(mb, 0LL, static_cast<long long>(EngineSession::kMaxHashMb));
-    session_.setHashSize(static_cast<size_t>(mb));  // On failure the old table stays
+    if (name == "threads") {
+        const int wanted = static_cast<int>(
+            std::clamp(number, 1LL, static_cast<long long>(SearchPool::kMaxThreads)));
+        pool_.setThreads(wanted);
+        if (pool_.threads() < wanted) {
+            send(out, "info string not enough memory, using " +
+                          std::to_string(pool_.threads()) + " threads\n");
+        }
+        return;
+    }
+    number = std::clamp(number, 0LL, static_cast<long long>(EngineSession::kMaxHashMb));
+    session_.setHashSize(static_cast<size_t>(number));  // On failure the old table stays
 }
 
 // =============================================================================
@@ -240,7 +251,7 @@ void UCI::search(const SearchLimits& limits, std::ostream& out) {
         reportedNodes = info.nodes;
     };
 
-    const SearchInfo info = session_.search(limits, report);
+    const SearchInfo info = pool_.search(limits, report);
     // The last info line must describe the result, also after an abandoned depth
     if (info.nodes != reportedNodes) report(info);
 
@@ -293,6 +304,8 @@ void UCI::dispatch(const std::string& line, std::ostream& out, bool threaded) {
         reply << "id author namxz\n";
         reply << "option name Hash type spin default " << EngineSession::kDefaultHashMb << " min "
               << EngineSession::kMinHashMb << " max " << EngineSession::kMaxHashMb << "\n";
+        reply << "option name Threads type spin default 1 min 1 max " << SearchPool::kMaxThreads
+              << "\n";
         reply << "option name EvalFile type string default weights.bin\n";
         reply << "option name Ponder type check default false\n";
         reply << "uciok\n";
@@ -311,6 +324,7 @@ void UCI::dispatch(const std::string& line, std::ostream& out, bool threaded) {
         }
     } else if (cmd == "ucinewgame") {
         session_.newGame();
+        pool_.clear();
     } else if (cmd == "setoption") {
         std::string rest;
         std::getline(stream, rest);

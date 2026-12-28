@@ -34,6 +34,7 @@ chess-nn-eval/
 │   ├── evaluate.cpp    — hand-made eval, weights fitted on data (see tools/)
 │   ├── engine_session.cpp — I/O-free engine API (game state + search)
 │   ├── uci.cpp         — UCI protocol loop
+│   ├── search_pool.cpp — helper threads of the native program
 │   └── nn/
 │       └── network.cpp — quantised two-perspective network, updated incrementally
 └── include/            — public headers
@@ -135,6 +136,15 @@ The search runs on its own thread, so commands are read while it thinks. An `inf
 | `go ponder ...` | Searches without limits until `ponderhit`, from which the clock given applies, or `stop` |
 | `stop` | `bestmove` within milliseconds; depth 1 is always finished first |
 | `isready` | Answers at once, also during a search |
+
+| Option | Default | Meaning |
+|---|---|---|
+| `Hash` | 16 | Transposition table in MiB, 1 to 1024 |
+| `Threads` | 1 | Threads searching one position, 1 to 64 |
+| `EvalFile` | `weights.bin` | Network weights, see below |
+| `Ponder` | false | Tells the engine that the GUI may send `go ponder` |
+
+With `Threads` above 1, helper threads search the same position and share only the transposition table and the network ("Lazy SMP"), so two searches of one position need not agree. The first thread decides the limits and the move. `nodes` and `nps` count all threads, while `go nodes N` limits the first thread alone, so the total is larger; with one thread it is exact and repeatable. Each extra thread takes about 1.3 MB. `bench` always uses one thread.
 
 `position`, `setoption`, `ucinewgame`, `eval`, `bench` and another `go` stop a running search first. At `quit` or the end of input, an infinite or pondering search is stopped, while a depth, node or `movetime` limit is still searched to the end, so that piping `go depth 12` then `quit` works. `quit` also stops a clock search, but the end of input lets it finish. For a prompt exit in every case, send `stop` before `quit`.
 

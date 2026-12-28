@@ -74,10 +74,11 @@ endif()
 # Tests link against this instead of the executable
 add_library(chess_native STATIC
     src/uci.cpp
+    src/search_pool.cpp
     src/bench.cpp
     src/nn/network_file.cpp
 )
-find_package(Threads REQUIRED)  # The UCI adapter searches on a second thread
+find_package(Threads REQUIRED)  # The UCI adapter searches on further threads
 target_link_libraries(chess_native PUBLIC chess_core Threads::Threads)
 
 # Main executable — links the library, provides the entry point

@@ -601,3 +601,125 @@ TEST(UCITest, TheEndOfTheInputStopsOnlyWhatWouldNotEnd) {
     EXPECT_TRUE(has(run("go wtime 36000000 btime 36000000\nquit\n"), "bestmove "));
     EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(60));
 }
+
+// -----------------------------------------------------------------------------
+// Several threads
+// -----------------------------------------------------------------------------
+TEST(UCITest, ThreadsOptionIsAnnouncedAndClamped) {
+    UCI uci;
+    std::ostringstream out;
+    uci.processCommand("uci", out);
+    EXPECT_TRUE(has(out.str(), "option name Threads type spin default 1 min 1 max 64"));
+    EXPECT_EQ(uci.threads(), 1);
+
+    uci.processCommand("setoption name Threads value 4");
+    EXPECT_EQ(uci.threads(), 4);
+    uci.processCommand("setoption name Threads value four");  // Ignored
+    EXPECT_EQ(uci.threads(), 4);
+    uci.processCommand("setoption name threads value 1000");
+    EXPECT_EQ(uci.threads(), 64);
+    uci.processCommand("setoption name Threads value 0");
+    EXPECT_EQ(uci.threads(), 1);
+}
+
+TEST(UCITest, FourThreadsEndOnEveryKindOfLimit) {
+    Gui gui;
+    gui.send("setoption name Threads value 4");
+    gui.send("position startpos moves e2e4 e7e5");
+    int count = 0;
+    for (const char* go :
+         {"go depth 8", "go nodes 20000", "go movetime 100", "go wtime 1000 btime 1000",
+          "go wtime 0 btime 0"}) {
+        gui.send(go);
+        ASSERT_TRUE(gui.waitFor("bestmove ", ++count)) << go;
+        const std::string out = gui.output.text();
+        EXPECT_FALSE(gui.uci.parseMove(lastBestMove(out)).isNull()) << go << out;
+    }
+    // Earlier searches may have reported this depth as well: wait for one more line
+    const int before = countOf(gui.output.text(), "info depth 8 ");
+    gui.send("go infinite");
+    ASSERT_TRUE(gui.waitFor("info depth 8 ", before + 1));
+    gui.send("stop");
+    ASSERT_TRUE(gui.waitFor("bestmove ", ++count));
+    const std::string out = gui.output.text();
+    EXPECT_FALSE(gui.uci.parseMove(lastBestMove(out)).isNull()) << out;
+}
+
+// The first thread stops at its limit, so whatever lies above it was searched by helpers,
+// each of which counts at least the node it was stopped at
+TEST(UCITest, HelpersSearchUnlessTheSearchEndsAtOnce) {
+    const auto nodesOf = [](const char* threads, const char* go) {
+        UCI uci;
+        std::ostringstream out;
+        uci.processCommand(std::string("setoption name Threads value ") + threads);
+        uci.processCommand(go, out);
+        std::istringstream line(out.str().substr(out.str().rfind(" nodes ") + 7));
+        long long nodes = 0;
+        line >> nodes;
+        return nodes;
+    };
+    EXPECT_EQ(nodesOf("1", "go nodes 20000"), 20'000);
+    EXPECT_GE(nodesOf("4", "go nodes 20000"), 20'003);
+
+    // Nothing is left for them to do here
+    EXPECT_EQ(nodesOf("4", "go depth 1"), nodesOf("1", "go depth 1"));
+    EXPECT_EQ(nodesOf("4", "go wtime 0 btime 0"), nodesOf("1", "go wtime 0 btime 0"));
+}
+
+TEST(UCITest, FourThreadsFindMates) {
+    UCI uci;
+    uci.processCommand("setoption name Threads value 4");
+    std::ostringstream one;
+    uci.processCommand("position fen 6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1");
+    uci.processCommand("go depth 4", one);
+    EXPECT_TRUE(has(one.str(), " score mate 1 ")) << one.str();
+    EXPECT_TRUE(has(one.str(), "bestmove a1a8")) << one.str();
+
+    std::ostringstream two;
+    uci.processCommand("position fen 7k/8/8/8/8/8/R7/1R4K1 w - - 0 1");
+    uci.processCommand("go depth 6", two);
+    EXPECT_TRUE(has(two.str(), " score mate 2 ")) << two.str();
+}
+
+TEST(UCITest, ThreadsCanChangeBetweenAndDuringSearches) {
+    Gui gui;
+    gui.send("position startpos");
+    int count = 0;
+    for (const char* threads : {"4", "2", "1", "3"}) {
+        // The running search is stopped before the helpers are changed
+        gui.send("go infinite");
+        gui.send(std::string("setoption name Threads value ") + threads);
+        ASSERT_TRUE(gui.waitFor("bestmove ", ++count)) << threads;
+        gui.send("go depth 5");
+        ASSERT_TRUE(gui.waitFor("bestmove ", ++count)) << threads;
+    }
+    gui.send("ucinewgame");
+    gui.send("go depth 5");
+    ASSERT_TRUE(gui.waitFor("bestmove ", ++count));
+    EXPECT_FALSE(has(gui.output.text(), "bestmove 0000"));
+}
+
+// Back at one thread, after ucinewgame, the engine is the one it was
+TEST(UCITest, OneThreadAfterSeveralSearchesAsBefore) {
+    const auto lastNodes = [](const std::string& text) {
+        std::istringstream line(text.substr(text.rfind(" nodes ") + 7));
+        long long nodes = 0;
+        line >> nodes;
+        return nodes;
+    };
+    UCI fresh;
+    std::ostringstream expected;
+    fresh.processCommand("go depth 7", expected);
+
+    UCI used;
+    std::ostringstream ignored;
+    used.processCommand("setoption name Threads value 4");
+    used.processCommand("go depth 7", ignored);
+    used.processCommand("setoption name Threads value 1");
+    used.processCommand("ucinewgame");
+    std::ostringstream out;
+    used.processCommand("go depth 7", out);
+    EXPECT_EQ(lastNodes(out.str()), lastNodes(expected.str()));
+    EXPECT_EQ(lastBestMove(out.str()), lastBestMove(expected.str()));
+}
+
