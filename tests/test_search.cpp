@@ -676,3 +676,36 @@ TEST_F(SearchTest, FindsShortestMatesWithinReasonableDepth) {
         EXPECT_EQ(info.score, Score::mateIn(2 * c.moves - 1)) << c.fen;
     }
 }
+
+// -----------------------------------------------------------------------------
+// Quiet moves tried in vain before a cut-off lose history
+// -----------------------------------------------------------------------------
+TEST_F(SearchTest, HistoryMalusStaysWithinItsBound) {
+    int entry = 0;
+    for (int i = 0; i < 100'000; ++i) entry = Search::updatedHistory(entry, -400);
+    EXPECT_GE(entry, -Search::kMaxHistory);
+    EXPECT_LT(entry, -Search::kMaxHistory / 2);
+    EXPECT_GE(Search::updatedHistory(0, -1'000'000), -Search::kMaxHistory);
+}
+
+TEST_F(SearchTest, QuietMovesSearchedInVainLoseHistory) {
+    Board board;
+    ASSERT_TRUE(board.setFen(kKiwipete));
+    Search search(tt);
+    search.think(board, 6);
+
+    int negative = 0;
+    int positive = 0;
+    for (Colour c : {Colour::WHITE, Colour::BLACK}) {
+        for (int from = 0; from < 64; ++from) {
+            for (int to = 0; to < 64; ++to) {
+                const int score = search.historyScore(c, static_cast<Square>(from),
+                                                      static_cast<Square>(to));
+                negative += score < 0;
+                positive += score > 0;
+            }
+        }
+    }
+    EXPECT_GT(negative, 0);
+    EXPECT_GT(positive, 0);
+}

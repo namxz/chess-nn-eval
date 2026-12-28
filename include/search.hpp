@@ -9,6 +9,7 @@
 
 #include "board.hpp"
 #include "move.hpp"
+#include "movegen.hpp"
 #include "tt.hpp"
 
 namespace NN { class Network; }
@@ -126,6 +127,8 @@ private:
 
     int longestNullRun_{0};
 
+    int rootDepth_{0};  // Depth of the running iteration; limits the check extensions
+
     // Deepest node of the main search; bounds the recursion and the per-ply arrays
     static constexpr int kMaxPly = 128;
 
@@ -147,8 +150,15 @@ private:
     // Killer moves: 2 quiet moves per ply that caused a beta cutoff
     Move killers_[kMaxPly][2]{};
 
-    // History heuristic: [colour][from][to] — incremented on beta cutoffs
+    // History heuristic: [colour][from][to] — raised by a beta cutoff, lowered for the
+    // quiet moves that were tried before the one that cut
     int history_[2][64][64]{};
+
+    // Credits the quiet move that cut off and debits those searched in vain before it
+    void rewardQuietCutoff(Colour us, Move best, const MoveList& tried, int depth, int ply);
+
+    // Plies to take off a late quiet move; 'index' counts the moves before it
+    int lateMoveReduction(Colour us, Move m, size_t index, int depth, int ply, bool pvNode) const;
 
     // Scores a move for ordering (higher = search first)
     int scoreMove(const Board& board, const Move& m, const Move& ttMove, int ply) const;
