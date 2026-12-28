@@ -43,7 +43,7 @@ private:
     EngineSession session_;
     bool quit_{false};
 
-    void handleSetOption(const std::string& args);
+    void handleSetOption(const std::string& args, std::ostream& out);
     void handlePosition(const std::string& args, std::ostream& out);
     void handleGo(const std::string& args, std::ostream& out);
 };

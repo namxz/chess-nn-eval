@@ -133,7 +133,8 @@ TEST_F(EngineApiTest, LoadsWeights) {
 
     EXPECT_EQ(chess_load_weights(engine, bytes.data(), bytes.size()), CHESS_OK);
     ASSERT_EQ(chess_search(engine, 1, 0, collect, &reports), CHESS_OK);
-    EXPECT_EQ(reports.back().scoreCp, 42);
+    // The leaf of a depth 1 search scores +42 for its side to move, the opponent
+    EXPECT_EQ(reports.back().scoreCp, -42);
 }
 
 TEST_F(EngineApiTest, ReportsEveryDepthInOrder) {

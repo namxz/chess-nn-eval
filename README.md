@@ -22,9 +22,9 @@ The engine uses a **bitboard-based** board representation and **alpha-beta searc
 
 ```
 nn-core-numpy/
-└── export_weights.py  ──► weights.bin
-                                │
-                                ▼
+└── export_perspective.py ──► weights.bin
+                                   │
+                                   ▼
 chess-nn-eval/
 ├── src/
 │   ├── board.cpp       — bitboard board representation + FEN parsing
@@ -35,7 +35,7 @@ chess-nn-eval/
 │   ├── engine_session.cpp — I/O-free engine API (game state + search)
 │   ├── uci.cpp         — UCI protocol loop
 │   └── nn/
-│       └── network.cpp — loads weights.bin, runs forward pass in C++
+│       └── network.cpp — quantised two-perspective network, updated incrementally
 └── include/            — public headers
 ```
 
@@ -52,7 +52,7 @@ chess-nn-eval/
 - [x] UCI protocol (compatible with Arena, Cute Chess, Lichess)
 - [x] Transposition table with Zobrist hashing
 - [x] Neural network inference loaded from exported NumPy weights
-- [ ] NNUE-style incremental evaluation *(planned)*
+- [x] NNUE-style incremental evaluation (integer, SIMD-friendly)
 - [ ] Opening book *(planned)*
 - [ ] Endgame tablebase probing *(planned)*
 
@@ -113,7 +113,7 @@ cmake --build build/wasm
 
 This produces `build/wasm/chess-engine.js` (an ES module) and `chess-engine.wasm`, which run in a single-threaded module Web Worker. The C API is documented in `include/engine_api.h`; its TypeScript types are in `wasm/chess-engine.d.ts`.
 
-> **Evaluation:** Web pages should use the classical evaluation (do not load `weights.bin`) until [issue #18](https://github.com/namxz/chess-nn-eval/issues/18) is resolved.
+> **Evaluation:** The module is built with WebAssembly SIMD (`-msimd128`). It uses the classical evaluation unless the page loads a version 2 `weights.bin` with `chess_load_weights`.
 
 ---
 
@@ -130,17 +130,26 @@ The engine speaks the **Universal Chess Interface (UCI)** protocol. To use it:
 
 ## Neural Network Integration
 
-The trained weights are loaded from a binary file (`weights.bin`) at engine startup.
+The network is 768 inputs (piece and square) → 256 hidden neurons, computed once from each side's point of view with shared weights (Black's view swaps the colours and flips the board) → one output over both halves, side to move first, with a squared clipped ReLU. The score is in centipawns for the side to move.
 
-To generate `weights.bin`, train a model in the [nn-core-numpy](https://github.com/namxz/nn-core-numpy) repo and run:
+Inference is integer only. The search keeps the hidden layer of the last evaluated position and applies just the pieces that changed.
 
-```bash
-python export_weights.py --output weights.bin
-```
+The weights are read from `weights.bin` in the working directory at startup. Another file can be chosen with `setoption name EvalFile value <path>`; the `eval` command prints the static evaluation of the current position. Train and export the file with [nn-core-numpy](https://github.com/namxz/nn-core-numpy) (`export_perspective.py`).
 
-Place `weights.bin` in the same directory as the engine executable.
+### File format (version 2, little-endian)
 
-> **Compatibility:** The engine checks a `WEIGHTS_VERSION` header in the binary file. If the version does not match, the engine falls back to classical material evaluation and prints a warning.
+| Field | Type | Count |
+|---|---|---|
+| Magic `0x4E4E4556` | uint32 | 1 |
+| Version `2` | uint32 | 1 |
+| Layer 1 weights (a row per feature) | float32 | 768 × 256 |
+| Layer 1 biases | float32 | 256 |
+| Output weights, in centipawns (side to move's half first) | float32 | 512 |
+| Output bias, in centipawns | float32 | 1 |
+
+On load the values are quantised (layer 1 by 255, output weights by 64/400, output bias by 255 × 64/400) and saturate at the integer limits.
+
+> **Compatibility:** Files of any other version, including version 1, are rejected, and the engine keeps its previous evaluation (classical at startup).
 
 ---
 

@@ -65,6 +65,9 @@ public:
     bool setHashSize(size_t mb);
     size_t hashEntries() const { return tt_.entryCount(); }
 
+    // Static evaluation of the current position, from the side to move's point of view
+    int evaluate() { return search_.staticEvaluation(board_); }
+
     // Searches the current position; timeLimitMs <= 0 means no time limit.
     // A nested call from 'onDepth' is rejected with an empty result (depth 0)
     SearchInfo search(int depth, long long timeLimitMs = 0, const DepthCallback& onDepth = {});

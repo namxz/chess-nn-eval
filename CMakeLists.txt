@@ -36,7 +36,8 @@ if (EMSCRIPTEN)
 
     add_executable(chess_wasm src/engine_api.cpp)
     target_link_libraries(chess_wasm PRIVATE chess_core)
-    target_compile_options(chess_core PRIVATE -O3)
+    # SIMD for the network's integer loops; every current browser supports it
+    target_compile_options(chess_core PRIVATE -O3 -msimd128)
     target_compile_options(chess_wasm PRIVATE -O3)
 
     # STACK_SIZE: the deepest line is 127 alphaBeta + 12 quiesce frames. A frame holds two

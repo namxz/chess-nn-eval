@@ -118,7 +118,7 @@ int scoreSide(const Board& board, Colour c) {
 int Search::evaluate(const Board& board) {
     // If a neural network is loaded, use it for positional evaluation
     if (nn_ && nn_->isLoaded()) {
-        return nn_->evaluate(board);
+        return nn_->evaluate(board, accumulator_);
     }
     // Classical fallback: Material + Piece-Square Tables
     int score = scoreSide(board, Colour::WHITE) - scoreSide(board, Colour::BLACK);
@@ -751,6 +751,7 @@ SearchInfo Search::think(Board& board, const SearchLimits& limits,
     repetitionStart_ = 0;
     // The line pushes the root itself; twice in the list would shift the side to move
     if (!historyKeys_.empty() && historyKeys_.back() == board.key()) historyKeys_.pop_back();
+    accumulator_.computed = false;  // The weights may have changed since the last search
 
     // Old statistics fade, and killers belong to the plies of the previous root
     for (auto& byFrom : history_) {

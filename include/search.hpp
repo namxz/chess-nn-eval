@@ -10,9 +10,8 @@
 #include "board.hpp"
 #include "move.hpp"
 #include "movegen.hpp"
+#include "network.hpp"
 #include "tt.hpp"
-
-namespace NN { class Network; }
 
 // -----------------------------------------------------------------------------
 // Score constants
@@ -93,6 +92,12 @@ public:
     SearchInfo think(Board& board, const SearchLimits& limits,
                      const std::vector<Key>& gameHistory = {}, const DepthCallback& onDepth = {});
 
+    // The evaluation the search would use for this position (side-to-move POV)
+    int staticEvaluation(const Board& board) {
+        accumulator_.computed = false;  // The weights may have changed since a search
+        return evaluate(board);
+    }
+
     // Forgets the move ordering statistics gathered by previous searches
     void clear();
 
@@ -114,6 +119,7 @@ public:
 private:
     TranspositionTable& tt_;
     const NN::Network* nn_{nullptr};
+    NN::Accumulator accumulator_{};  // Follows the positions being evaluated
     long long nodes_{0};
 
     // Search limits; 0 means none

@@ -44,10 +44,10 @@ SearchLimits UCI::moveTimeLimits(int depth, long long moveTimeMs) {
 }
 
 // =============================================================================
-// handleSetOption: setoption name <id> value <x>. Only 'Hash' is supported
+// handleSetOption: setoption name <id> value <x>. 'Hash' and 'EvalFile' are supported
 // =============================================================================
 
-void UCI::handleSetOption(const std::string& args) {
+void UCI::handleSetOption(const std::string& args, std::ostream& out) {
     std::istringstream stream(args);
     std::string token, name, value;
     stream >> token;
@@ -56,9 +56,22 @@ void UCI::handleSetOption(const std::string& args) {
         for (char& c : token) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         name += name.empty() ? token : " " + token;
     }
-    stream >> value;
+
+    if (name == "evalfile") {
+        std::getline(stream >> std::ws, value);  // A path may contain spaces
+        value.erase(value.find_last_not_of(" \t\r") + 1);
+        auto network = std::make_unique<NN::Network>();
+        if (network->load(value)) {
+            session_.setNetwork(*network);
+        } else {
+            out << "info string could not load EvalFile '" << value
+                << "', keeping the current evaluation\n";
+        }
+        return;
+    }
 
     if (name != "hash") return;
+    stream >> value;
 
     long long mb = 0;
     const char* end = value.data() + value.size();
@@ -197,6 +210,7 @@ void UCI::processCommand(const std::string& line, std::ostream& out) {
         out << "id author namxz\n";
         out << "option name Hash type spin default " << EngineSession::kDefaultHashMb << " min "
             << EngineSession::kMinHashMb << " max " << EngineSession::kMaxHashMb << "\n";
+        out << "option name EvalFile type string default weights.bin\n";
         out << "uciok\n" << std::flush;
     } else if (cmd == "isready") {
         out << "readyok\n" << std::flush;
@@ -205,7 +219,7 @@ void UCI::processCommand(const std::string& line, std::ostream& out) {
     } else if (cmd == "setoption") {
         std::string rest;
         std::getline(stream, rest);
-        handleSetOption(rest);
+        handleSetOption(rest, out);
     } else if (cmd == "position") {
         std::string rest;
         std::getline(stream, rest);
@@ -214,6 +228,8 @@ void UCI::processCommand(const std::string& line, std::ostream& out) {
         std::string rest;
         std::getline(stream, rest);
         handleGo(rest, out);
+    } else if (cmd == "eval") {
+        out << "eval " << session_.evaluate() << "\n";
     } else if (cmd == "bench") {
         std::string depth;
         stream >> depth;
