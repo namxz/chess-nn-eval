@@ -163,6 +163,24 @@ bool Search::outOfTime() {
     return aborted_;
 }
 
+long long Search::scaledSoftLimit(long long softMs, long long hardMs, int stableDepths,
+                                  double bestShare, int scoreDrop) {
+    // By how many depths in a row the best move has stayed
+    constexpr std::array<double, 5> kStability = {1.6, 1.35, 1.15, 1.0, 0.9};
+    constexpr double kShareBase = 1.7;       // Less the share of nodes on the best move
+    constexpr int kMaxScoreDrop = 100;       // Centipawns that count at most
+    constexpr double kDropDivisor = 200.0;   // So up to half as long again
+
+    if (softMs <= 0 || softMs >= hardMs) return softMs;
+    const int settled = std::clamp(stableDepths, 0, static_cast<int>(kStability.size()) - 1);
+    const double scale = kStability[static_cast<size_t>(settled)] *
+                         (kShareBase - std::clamp(bestShare, 0.0, 1.0)) *
+                         (1.0 + std::clamp(scoreDrop, 0, kMaxScoreDrop) / kDropDivisor);
+    const double scaled = static_cast<double>(softMs) * scale;
+    if (scaled >= static_cast<double>(hardMs)) return hardMs;
+    return std::max(static_cast<long long>(scaled), 1LL);
+}
+
 // =============================================================================
 // Draws and mate scores
 // =============================================================================
@@ -801,6 +819,7 @@ int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply, int
                                         history);
 
         const int extended = depth + (i == 0 ? ttExtension : 0);
+        const long long nodesBefore = nodes_;
         // With the cached move left out, the second is the first searched
         const bool isFirst = bestScore == -Score::INF;
         int score = searchMove(copy, extended, alpha, beta, ply, reduction, isFirst);
@@ -814,7 +833,12 @@ int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply, int
         if (score > alpha) {
             alpha = score;
             flag = TTFlag::EXACT;
-            if (ply == 0) rootScore_ = score;
+            if (ply == 0) {
+                rootBest_ = moves[i];
+                rootScore_ = score;
+                rootFailedHigh_ = score >= beta;
+                rootBestNodes_ = nodes_ - nodesBefore;
+            }
 
             updatePv(moves[i], ply);
         }
@@ -891,6 +915,8 @@ std::vector<Move> rootPv(const Board& root, const std::vector<Move>& line, Move 
 
 namespace {
 
+constexpr int kTimeScaleDepth = 5;     // From here the soft limit follows the search
+
 constexpr int kAspirationDepth = 4;    // Earlier scores jump too much to predict
 constexpr int kAspirationWindow = 25;  // Either side of the previous score, then doubled
 constexpr int kAspirationLimit = 400;  // Wider than this, a bound is given up
@@ -906,7 +932,9 @@ int Search::aspirationSearch(Board& board, int depth, int previous) {
         beta = previous + window;
     }
 
+    rootBest_ = Move{};
     while (true) {
+        rootWindowStart_ = nodes_;
         int score = alphaBeta(board, depth, alpha, beta, 0);
         if (aborted_ || (score > alpha && score < beta)) return score;
 
@@ -914,6 +942,7 @@ int Search::aspirationSearch(Board& board, int depth, int previous) {
         const bool giveUp = window > kAspirationLimit || Score::isMateScore(score);
         if (score <= alpha) {
             alpha = giveUp ? -Score::INF : score - window;
+            rootBest_ = Move{};  // A move that failed high before has now been refuted
         } else {
             beta = giveUp ? Score::INF : score + window;
         }
@@ -966,13 +995,18 @@ SearchInfo Search::think(Board& board, const SearchLimits& limits,
     if (limits.softMs > 0 || limits.hardMs > 0) startTime_ = std::chrono::steady_clock::now();
 
     std::vector<Move> pv;  // The root line of the last depth, finished or not
+    int stableDepths = 0;  // Depths in a row with the same best move
 
     // Iterative deepening: search depth 1, then depth 2, up to maxDepth
     for (int depth = 1; depth <= limits.depth; ++depth) {
         rootDepth_ = depth;
+        const Move previousBest = info.bestMove;
+        const int previousScore = info.score;
         int score = aspirationSearch(board, depth, info.score);
         pv.assign(pv_[0], pv_[0] + pvLength_[0]);
-        if (aborted_) break;  // The result stays that of the last finished depth
+        if (aborted_) break;  // See below for what an unfinished depth leaves
+        const double bestShare = static_cast<double>(rootBestNodes_) /
+                                 static_cast<double>(std::max(nodes_ - rootWindowStart_, 1LL));
 
         info.depth = depth;
         info.score = score;
@@ -984,8 +1018,16 @@ SearchInfo Search::think(Board& board, const SearchLimits& limits,
 
         if (onDepth) onDepth(info);
 
-        // The next depth takes several times longer, so do not start it this late
-        if (limits.softMs > 0 && elapsedMs() >= limits.softMs) break;
+        stableDepths = info.bestMove == previousBest ? stableDepths + 1 : 0;
+
+        // The next depth takes several times longer, so do not start it this late. The
+        // first depths say too little to move that point
+        const long long softMs =
+            depth < kTimeScaleDepth
+                ? limits.softMs
+                : scaledSoftLimit(limits.softMs, limits.hardMs, stableDepths, bestShare,
+                                  previousScore - score);
+        if (softMs > 0 && elapsedMs() >= softMs) break;
 
         // If a forced mate is found, we don't need to search deeper
         if (Score::isMateScore(score) && score > 0) {
@@ -994,6 +1036,17 @@ SearchInfo Search::think(Board& board, const SearchLimits& limits,
     }
 
     info.nodes = nodes_;  // Includes an abandoned depth
+
+    // The abandoned depth tried the previous best move first, so another that was
+    // finished and came out ahead is the better choice. The depth stays the finished one
+    if (aborted_ && info.depth > 0 && !rootBest_.isNull() && rootBest_ != info.bestMove) {
+        info.bestMove = rootBest_;
+        info.score = rootScore_;
+        info.lowerBound = rootFailedHigh_;
+        info.pv = rootPv(board, pv, rootBest_,
+                         std::min(static_cast<size_t>(info.depth), SearchInfo::kMaxPvLength));
+        if (onDepth) onDepth(info);
+    }
 
     // Not even depth 1 finished, but a move still has to be played: the best root move
     // searched in full, or else any legal one

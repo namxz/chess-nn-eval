@@ -40,9 +40,9 @@ if (EMSCRIPTEN)
     target_compile_options(chess_core PRIVATE -O3 -msimd128)
     target_compile_options(chess_wasm PRIVATE -O3)
 
-    # STACK_SIZE: the deepest line is 127 alphaBeta + 12 quiesce frames. A frame holds two
-    # move lists and their scores, so allow 3 KB per ply: a full line needs some 400 KB,
-    # far beyond the 64 KB default. 1 MB leaves over 2x headroom
+    # STACK_SIZE: the deepest line is 127 alphaBeta + 12 quiesce frames, and one more for a
+    # singular search. A frame holds three move lists and their scores, so allow 4 KB per
+    # ply: a full line needs some 560 KB, far beyond the 64 KB default
     target_link_options(chess_wasm PRIVATE
         -O3
         --no-entry

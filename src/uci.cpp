@@ -189,6 +189,7 @@ void UCI::handleGo(const std::string& args, std::ostream& out) {
     } else {
         out << "cp " << info.score;
     }
+    if (info.lowerBound) out << " lowerbound";
     out << " nodes " << info.nodes;
     if (!info.pv.empty()) {
         out << " pv";

@@ -20,7 +20,8 @@ export type ChessResult = 0 | ChessError;
 export type ChessStatus = 0 | 1 | 2 | 3 | 4;
 
 /**
- * Called after each completed depth; the last call is the final result.
+ * Called after each completed depth; the last call is the final result. When a time limit
+ * stops the search, it may repeat the last depth with a better move found since.
  * `scoreCp` and `mate` are from the point of view of the side to move in the searched
  * position, not White's. `mate` is in moves: > 0 the side to move mates, < 0 it is
  * mated, 0 no mate (only then is `scoreCp` meaningful).

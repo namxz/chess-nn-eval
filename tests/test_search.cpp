@@ -971,3 +971,34 @@ TEST_F(SearchTest, SingularSearchNeverRecursesIntoItself) {
     EXPECT_GT(search.singularSearches(), 0);
     EXPECT_EQ(search.deepestSingularNesting(), 1);
 }
+
+// -----------------------------------------------------------------------------
+// An unfinished depth may still change the move, though not the depth reported
+// The node limit stands in for the clock, so the same searches happen every time
+// -----------------------------------------------------------------------------
+TEST_F(SearchTest, UnfinishedDepthGivesABetterMoveItFinished) {
+    Board board;
+    ASSERT_TRUE(board.setFen(kKiwipete));
+    const Board root = board;
+
+    int changed = 0;
+    for (long long limit = 2000; limit <= 60'000; limit += 500) {
+        tt.clear();
+        std::vector<SearchInfo> reports;
+        const SearchInfo info =
+            Search(tt).think(board, SearchLimits{64, 0, 0, limit}, {},
+                             [&](const SearchInfo& r) { reports.push_back(r); });
+        ASSERT_FALSE(reports.empty()) << limit;
+        EXPECT_EQ(reports.back().bestMove, info.bestMove) << limit;  // The last word
+        EXPECT_EQ(reports.back().score, info.score) << limit;
+        if (info.depth == 0) continue;
+        expectPlayablePv(root, info);
+
+        if (reports.size() < 2) continue;
+        const SearchInfo& before = reports[reports.size() - 2];
+        if (before.depth != info.depth) continue;  // Nothing came of the unfinished depth
+        ++changed;
+        EXPECT_NE(info.bestMove, before.bestMove) << limit;
+    }
+    EXPECT_GT(changed, 0);
+}

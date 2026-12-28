@@ -48,6 +48,9 @@ struct SearchInfo {
     int  score{0};    // Score from side-to-move's POV (centipawns or mate)
     int  depth{0};    // Deepest completed; 0 if a limit stopped depth 1
     long long nodes{0};  // Total nodes visited (64-bit also where long is 32)
+    // Set where an unfinished depth gave a move that only failed high: it scores at
+    // least 'score'
+    bool lowerBound{false};
 
     // Principal variation from the root, legal in sequence and at most
     // min(depth, kMaxPvLength) moves. Starts with bestMove; empty only if bestMove is
@@ -95,6 +98,12 @@ public:
     SearchInfo think(Board& board, const SearchLimits& limits,
                      const std::vector<Key>& gameHistory = {}, const DepthCallback& onDepth = {});
 
+    // The soft limit for what the search has seen: more while the best move changes,
+    // other moves take much of the work or the score falls, less when all is settled.
+    // Never past the hard limit, and a limit that is both is left alone
+    static long long scaledSoftLimit(long long softMs, long long hardMs, int stableDepths,
+                                     double bestShare, int scoreDrop);
+
     // The evaluation the search would use for this position (side-to-move POV)
     int staticEvaluation(const Board& board) {
         accumulator_.computed = false;  // The weights may have changed since a search
@@ -132,7 +141,13 @@ private:
     std::chrono::steady_clock::time_point startTime_{};
     long long hardMs_{0};
     long long nodeLimit_{0};
-    int rootScore_{0};  // Score of the best root move finished so far
+    // The best root move finished so far in the running depth, null if none. Its score,
+    // whether that only failed high, and the nodes it took of its window's
+    Move rootBest_{};
+    int rootScore_{0};
+    bool rootFailedHigh_{false};
+    long long rootBestNodes_{0};
+    long long rootWindowStart_{0};
     bool aborted_{false};
     long long elapsedMs() const;
     bool outOfTime();

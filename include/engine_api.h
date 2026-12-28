@@ -53,8 +53,10 @@ typedef enum ChessStatus {
 typedef struct ChessEngine ChessEngine;
 
 /* Called once per completed depth, in increasing order (for depth 0 see chess_search);
- * the last call is the final result. Scores are from the point of view of the SIDE TO MOVE in the searched
- * position (positive = good for it), not White's.
+ * the last call is the final result. When a limit stops a search, that call may repeat
+ * the last depth with a better move that the next depth had already found, and its score
+ * may then be too low. Scores are from the point of view of the SIDE TO MOVE in the
+ * searched position (positive = good for it), not White's.
  *   score_cp    centipawns; meaningless when mate != 0
  *   mate        moves until mate: > 0 side to move mates, < 0 it is mated, 0 no mate
  *   nodes       positions visited so far (double: exact in JavaScript up to 2^53)
