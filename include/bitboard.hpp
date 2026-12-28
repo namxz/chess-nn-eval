@@ -1,6 +1,15 @@
 #pragma once
 
+#include <bit>
+
 #include "types.hpp"
+
+// Fills the attack tables (see movegen.hpp)
+void initAttackTables();
+
+// An inline variable is initialised before any later global of every translation unit
+// that includes it, so even a global Board (its FEN check looks up attacks) is safe
+inline const bool kAttackTablesReady = (initAttackTables(), true);
 
 // -----------------------------------------------------------------------------
 // Rank and File Masks (64-bit constants)
@@ -45,18 +54,29 @@ constexpr bool testBit(Bitboard b, Square s) {
 }
 
 // -----------------------------------------------------------------------------
-// Advanced Bit Manipulation (implemented in src/bitboard.cpp)
+// Advanced Bit Manipulation (inline: these sit in the hottest loops)
 // -----------------------------------------------------------------------------
 
 // Returns the number of set bits (1s) in a bitboard
-int popcount(Bitboard b);
+inline int popcount(Bitboard b) { return std::popcount(b); }
 
 // Returns the index of the Least Significant Bit (lowest square with a 1 bit)
-Square lsb(Bitboard b);
+inline Square lsb(Bitboard b) {
+    if (b == 0) return Square::SQ_NONE;
+    return static_cast<Square>(std::countr_zero(b));
+}
 
 // Returns the index of the Most Significant Bit (highest square with a 1 bit)
-Square msb(Bitboard b);
+inline Square msb(Bitboard b) {
+    if (b == 0) return Square::SQ_NONE;
+    return static_cast<Square>(63 - std::countl_zero(b));
+}
 
 // Returns the LSB AND clears it from the bitboard
-Square popLsb(Bitboard& b);
-
+inline Square popLsb(Bitboard& b) {
+    Square s = lsb(b);
+    if (s != Square::SQ_NONE) {
+        b &= (b - 1);
+    }
+    return s;
+}

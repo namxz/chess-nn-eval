@@ -15,7 +15,6 @@ endif()
 # Core library — board, search, evaluation and EngineSession
 # Free of console and file I/O so that it can also target WebAssembly
 add_library(chess_core STATIC
-    src/bitboard.cpp
     src/board.cpp
     src/movegen.cpp
     src/zobrist.cpp
