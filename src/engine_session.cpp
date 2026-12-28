@@ -8,7 +8,7 @@
 // Key for threefold repetition: an en passant square only distinguishes two
 // positions if the capture can legally be played.
 static Key repetitionKey(const Board& board) {
-    Key key = Zobrist::computeHash(board);
+    Key key = board.key();
     if (board.enPassantSquare() == Square::SQ_NONE) return key;
 
     MoveList moves;
@@ -24,7 +24,6 @@ static Key repetitionKey(const Board& board) {
 
 EngineSession::EngineSession(size_t ttSizeMb) : tt_(ttSizeMb) {
     initAttackTables();
-    Zobrist::initKeys();
     resetHistory();
 }
 
@@ -62,7 +61,7 @@ void EngineSession::resetHistory() {
 }
 
 void EngineSession::recordPosition() {
-    gameHistory_.push_back(Zobrist::computeHash(board_));
+    gameHistory_.push_back(board_.key());
     repetitionKeys_.push_back(repetitionKey(board_));
 }
 

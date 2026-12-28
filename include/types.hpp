@@ -8,7 +8,9 @@
 
 using Bitboard = std::uint64_t;
 
-enum class Square : int {
+// The enums are one byte each: the search copies a Board (64 pieces) for every move
+
+enum class Square : std::uint8_t {
     SQ_A1, SQ_B1, SQ_C1, SQ_D1, SQ_E1, SQ_F1, SQ_G1, SQ_H1,
     SQ_A2, SQ_B2, SQ_C2, SQ_D2, SQ_E2, SQ_F2, SQ_G2, SQ_H2,
     SQ_A3, SQ_B3, SQ_C3, SQ_D3, SQ_E3, SQ_F3, SQ_G3, SQ_H3,
@@ -20,13 +22,13 @@ enum class Square : int {
     SQ_NONE = 64
 };
 
-enum class Colour : int {
+enum class Colour : std::uint8_t {
     WHITE,
     BLACK,
     NONE
 };
 
-enum class PieceType : int {
+enum class PieceType : std::uint8_t {
     PAWN,
     KNIGHT,
     BISHOP,
@@ -36,7 +38,7 @@ enum class PieceType : int {
     NONE
 };
 
-enum class Piece : int {
+enum class Piece : std::uint8_t {
     W_PAWN, W_KNIGHT, W_BISHOP, W_ROOK, W_QUEEN, W_KING,
     B_PAWN, B_KNIGHT, B_BISHOP, B_ROOK, B_QUEEN, B_KING,
     NONE
