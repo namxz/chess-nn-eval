@@ -1004,11 +1004,13 @@ TEST_F(SearchTest, SingularSearchNeverRecursesIntoItself) {
 // -----------------------------------------------------------------------------
 TEST_F(SearchTest, UnfinishedDepthGivesABetterMoveItFinished) {
     const char* fens[] = {kKiwipete, STARTING_FEN,
-                          "r1bq1rk1/pp1nbppp/2p1pn2/3p2B1/2PP4/2N1PN2/PP3PPP/2RQKB1R w K - 0 8"};
+                          "1nk1r1r1/pp2n1pp/4p3/q2pPp1N/b1pP1P2/B1P2R2/2P1B1PP/R2Q2K1 w - - 0 1",
+                          "r1bq1rk1/pp2bppp/2n1pn2/3p4/3P4/2NBPN2/PP3PPP/R1BQ1RK1 w - - 0 9",
+                          "r2q1rk1/1b1nbppp/p2ppn2/1p6/3NPP2/1BN1B3/PPP1Q1PP/R4RK1 w - - 0 12"};
     int changed = 0;
-    for (long long limit = 2000; limit <= 60'000; limit += 500) {
+    for (long long limit = 1000; limit <= 40'000; limit += 130) {
         Board board;
-        ASSERT_TRUE(board.setFen(fens[limit / 500 % 3]));
+        ASSERT_TRUE(board.setFen(fens[limit / 130 % 5]));
         const Board root = board;
         tt.clear();
         std::vector<SearchInfo> reports;
