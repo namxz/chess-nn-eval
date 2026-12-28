@@ -354,6 +354,23 @@ TEST_F(EngineSessionTest, ChangingWeightsDiscardsCachedEvaluations) {
     EXPECT_EQ(session.search(1).score, -500);
 }
 
+// Histories and corrections belong to the evaluation they were learned with
+TEST_F(EngineSessionTest, ChangingWeightsForgetsWhatSearchesLearned) {
+    const auto weights = makeWeights(20.0f);
+    EngineSession fresh{1};
+    ASSERT_TRUE(fresh.loadWeights(weights.data(), weights.size()));
+    const long long expected = fresh.search(7).nodes;
+
+    session.search(7);
+    ASSERT_TRUE(session.loadWeights(weights.data(), weights.size()));
+    EXPECT_EQ(session.search(7).nodes, expected);
+
+    NN::Network network;
+    ASSERT_EQ(network.loadFromMemory(weights.data(), weights.size()), NN::LoadResult::OK);
+    ASSERT_TRUE(session.setNetwork(network));
+    EXPECT_EQ(session.search(7).nodes, expected);
+}
+
 // -----------------------------------------------------------------------------
 // Search
 // -----------------------------------------------------------------------------

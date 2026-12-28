@@ -46,6 +46,34 @@ int Search::cachedEvaluation(const Board& board, const TTEntry& entry) {
     return usable ? entry.eval : evaluate(board);
 }
 
+int Search::correctionOf(const Board& board) const {
+    // The score against a bare king is a plan for the win, not an estimate to improve on
+    return Eval::bareKingScore(board) ? 0 : corrections_.correction(board);
+}
+
+int Search::correctedEval(const Board& board, int eval) const {
+    constexpr int kLimit = Score::MATE_BOUND - 1;
+    return std::clamp(eval + correctionOf(board), -kLimit, kLimit);
+}
+
+bool Search::showsCorrection(int expected, int score, TTFlag flag, Move best) {
+    if (Score::isMateScore(score)) return false;
+    // Failing low, no move is known to be best
+    if (flag != TTFlag::UPPERBOUND && (best.isCapture() || best.isPromotion())) return false;
+    if (flag == TTFlag::LOWERBOUND) return score > expected;
+    if (flag == TTFlag::UPPERBOUND) return score < expected;
+    return true;
+}
+
+void Search::learnCorrection(const Board& board, int eval, int score, TTFlag flag, Move best,
+                             int depth) {
+    // Not from a won endgame either: other positions share its entries
+    if (Eval::bareKingScore(board)) return;
+    if (showsCorrection(correctedEval(board, eval), score, flag, best)) {
+        corrections_.update(board, score - eval, depth);
+    }
+}
+
 // =============================================================================
 // isRepetition() — returns true if position occurred in history or search line
 // =============================================================================
@@ -331,7 +359,7 @@ int Search::quiesce(Board& board, int alpha, int beta, int ply, int pliesLeft) {
     int standPat = 0;
     if (!inCheck) {
         eval = cachedEvaluation(board, ttEntry);
-        standPat = refinedEval(ttEntry, eval, board.halfmoveClock(), true);
+        standPat = refinedEval(ttEntry, correctedEval(board, eval), board.halfmoveClock(), true);
         if (standPat >= beta) return save(beta, TTFlag::LOWERBOUND);
         if (standPat > alpha) alpha = standPat;
         if (pliesLeft <= 0) return alpha;
@@ -683,7 +711,8 @@ int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply, int
     // What pruning goes by; unused in check. Upper bounds are left out here: they come
     // largely from pruned nodes and made the tree grow
     const int staticEval =
-        inCheck ? 0 : refinedEval(ttEntry, eval, board.halfmoveClock(), false);
+        inCheck ? 0
+                : refinedEval(ttEntry, correctedEval(board, eval), board.halfmoveClock(), false);
 
     // Is the evaluation higher than at this side's previous turn?
     stack_[ply].staticEval = inCheck ? TTEntry::kNoEval : staticEval;
@@ -817,6 +846,11 @@ int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply, int
     // Failing low, no move proved best: keep the one that was, for the re-search
     if (flag == TTFlag::UPPERBOUND && !ttMove.isNull()) bestMove = ttMove;
 
+    // Out of check, and only for the position itself, not one with a move left out
+    if (!inCheck && excluded.isNull()) {
+        learnCorrection(board, eval, bestScore, flag, bestMove, depth);
+    }
+
     // TT store: key, bestMove, score, depth, flag
     if (excluded.isNull()) tt_.store(hash, bestMove, scoreToTT(bestScore, ply), depth, flag, eval);
 
@@ -837,6 +871,7 @@ void Search::clear() {
         }
     }
     histories_.clear();
+    corrections_.clear();
 }
 
 // =============================================================================

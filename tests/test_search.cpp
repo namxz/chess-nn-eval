@@ -793,6 +793,113 @@ TEST_F(SearchTest, FindsShortestMatesWithinReasonableDepth) {
 }
 
 // -----------------------------------------------------------------------------
+// Correction history
+// -----------------------------------------------------------------------------
+TEST_F(SearchTest, CorrectionStaysWithinItsLimit) {
+    Board board;
+    ASSERT_TRUE(board.setFen(kKiwipete));
+    CorrectionHistory corrections;
+    for (int sign : {1, -1}) {
+        for (int i = 0; i < 5000; ++i) {
+            corrections.update(board, sign * (i % 5 == 0 ? Score::MATE : 500), i % 40);
+            ASSERT_LE(std::abs(corrections.correction(board)), CorrectionHistory::kMaxCorrection);
+        }
+        EXPECT_EQ(corrections.correction(board), sign * CorrectionHistory::kMaxCorrection);
+    }
+    corrections.clear();
+    EXPECT_EQ(corrections.correction(board), 0);
+}
+
+// Each of the three parts counts a third, and what was learned with White to move says
+// nothing with Black to move
+TEST_F(SearchTest, CorrectionFollowsPawnsAndThePiecesOfEachColour) {
+    CorrectionHistory corrections;
+    Board board;
+    ASSERT_TRUE(board.setFen("1n2k3/pp6/8/8/8/8/PP6/4K2R w - - 0 1"));
+    for (int i = 0; i < 1000; ++i) corrections.update(board, 500, 10);
+    constexpr int kAll = CorrectionHistory::kMaxCorrection;
+    struct Case {
+        const char* fen;
+        int parts;
+    };
+    for (const Case& c : {Case{"1n2k3/pp6/8/8/8/8/PP6/4K2R w - - 0 1", 3},
+                          Case{"1n2k3/p1p5/8/8/8/8/PP6/4K2R w - - 0 1", 2},    // Pawns
+                          Case{"1n2k3/pp6/8/8/8/8/PP6/4K1R1 w - - 0 1", 2},    // White's rook
+                          Case{"4k1n1/pp6/8/8/8/8/PP6/4K2R w - - 0 1", 2},     // Black's knight
+                          Case{"4k1n1/1pp5/8/8/8/8/PP6/4K1R1 w - - 0 1", 0},   // All of them
+                          Case{"1n2k3/pp6/8/8/8/8/PP6/4K2R b - - 0 1", 0}}) {  // Black to move
+        Board other;
+        ASSERT_TRUE(other.setFen(c.fen));
+        EXPECT_EQ(corrections.correction(other), kAll * c.parts / 3) << c.fen;
+    }
+}
+
+TEST_F(SearchTest, LearnsOnlyWhereTheScoreShowsTheEvaluationToBeOff) {
+    const Move quiet(Square::SQ_E2, Square::SQ_E4);
+    const Move capture(Square::SQ_E4, Square::SQ_D5, MoveFlag::CAPTURE);
+    EXPECT_TRUE(Search::showsCorrection(20, 50, TTFlag::EXACT, quiet));
+    EXPECT_TRUE(Search::showsCorrection(20, 50, TTFlag::LOWERBOUND, quiet));
+    EXPECT_FALSE(Search::showsCorrection(20, 10, TTFlag::LOWERBOUND, quiet));
+    EXPECT_TRUE(Search::showsCorrection(20, 10, TTFlag::UPPERBOUND, quiet));
+    EXPECT_FALSE(Search::showsCorrection(20, 50, TTFlag::UPPERBOUND, quiet));
+    EXPECT_FALSE(Search::showsCorrection(20, 50, TTFlag::EXACT, capture));
+    EXPECT_FALSE(Search::showsCorrection(20, 50, TTFlag::LOWERBOUND, capture));
+    EXPECT_TRUE(Search::showsCorrection(20, 10, TTFlag::UPPERBOUND, capture));
+    EXPECT_FALSE(Search::showsCorrection(20, Score::mateIn(5), TTFlag::EXACT, quiet));
+}
+
+// Pruning and quiescence go by the corrected evaluation, the cache keeps the plain one
+TEST_F(SearchTest, SearchLearnsCorrectionsUsesThemAndForgetsThem) {
+    Search search(tt);
+    int atRoot = 0;
+    int below = 0;
+    std::vector<Board> boards;
+    for (const char* fen : kBenchPositions) {
+        Board board;
+        ASSERT_TRUE(board.setFen(fen)) << fen;
+        const Move best = search.think(board, 7).bestMove;
+        const int correction = search.correctionOf(board);
+        Board child = board;
+        child.makeMove(best);
+        atRoot += correction != 0;
+        below += search.correctionOf(child) != 0;
+        boards.push_back(board);
+        if (isInCheck(board, board.sideToMove())) continue;
+
+        TTEntry entry;
+        ASSERT_TRUE(tt.probe(board.key(), entry)) << fen;
+        EXPECT_EQ(entry.eval, search.staticEvaluation(board)) << fen;
+        MoveList captures;
+        generateCaptures(board, captures);
+        if (!captures.empty()) continue;
+        tt.clear();
+        EXPECT_EQ(search.quiescence(board, -Score::INF, Score::INF),
+                  search.staticEvaluation(board) + correction) << fen;
+    }
+    EXPECT_GT(atRoot, 0);
+    EXPECT_GT(below, 0);
+    search.clear();
+    for (const Board& board : boards) EXPECT_EQ(search.correctionOf(board), 0);
+}
+
+// Small differences drive a bare king into the right corner. They are neither corrected
+// nor learned from, as positions with more pieces share the entries
+TEST_F(SearchTest, LeavesWonEndgamesOutOfTheCorrection) {
+    Search search(tt);
+    Board won;
+    ASSERT_TRUE(won.setFen("8/8/3k4/8/8/2Q1K3/8/8 w - - 0 1"));
+    search.think(won, 10);
+    EXPECT_EQ(search.correctionOf(won), 0);
+    Board open;
+    ASSERT_TRUE(open.setFen("8/5r2/3k4/8/8/2Q1K3/8/8 w - - 0 1"));
+    EXPECT_EQ(search.correctionOf(open), 0);
+
+    search.think(open, 8);  // Fills the entries for the pawns and for White's pieces
+    EXPECT_NE(search.correctionOf(open), 0);
+    EXPECT_EQ(search.correctionOf(won), 0);
+}
+
+// -----------------------------------------------------------------------------
 // Quiet moves tried in vain before a cut-off lose history
 // -----------------------------------------------------------------------------
 TEST_F(SearchTest, HistoryMalusStaysWithinItsBound) {

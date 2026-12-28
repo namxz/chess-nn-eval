@@ -140,6 +140,8 @@ public:
     }
     Move killerMove(int ply, int slot) const { return killers_[ply][slot]; }
     const MoveHistories& histories() const { return histories_; }
+    // What past searches currently add to the evaluation of 'board'
+    int correctionOf(const Board& board) const;
     int longestNullRun() const { return longestNullRun_; }  // Null moves in a row, last search
     // Singular verification searches of the last search, and how many were ever nested
     long long singularSearches() const { return singularSearches_; }
@@ -147,6 +149,10 @@ public:
 
     // Whether the cached move of a node is worth testing for being the only good one
     static bool isSingularCandidate(const TTEntry& entry, int depth, size_t moveCount);
+
+    // Whether a node's score says that the evaluation was off. A capture or promotion explains
+    // a difference by itself, and a bound only counts beyond what was expected
+    static bool showsCorrection(int expected, int score, TTFlag flag, Move best);
 
     // Bounded as every history is (see history.hpp), so none outranks killers or captures
     static constexpr int kMaxHistory = ::kMaxHistory;
@@ -259,6 +265,14 @@ private:
 
     // The same, taken from the cached entry where it has it
     int cachedEvaluation(const Board& board, const TTEntry& entry);
+
+    CorrectionHistory corrections_{};  // How far searches have ended from the evaluation
+
+    // 'eval' plus the correction for this position, kept clear of mate scores
+    int correctedEval(const Board& board, int eval) const;
+
+    void learnCorrection(const Board& board, int eval, int score, TTFlag flag, Move best,
+                         int depth);
 
     // Longest line quiescence may add below the main search, check evasions included
     static constexpr int kMaxQuiescePly = 12;
