@@ -2,12 +2,15 @@
 
 #include <algorithm>
 #include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <mutex>
 #include <sstream>
 #include <string>
+#include <thread>
 
 #include "move.hpp"
 #include "types.hpp"
@@ -355,4 +358,246 @@ TEST(UCITest, SoftLimitGrowsWithDoubtAndShrinksWhenSettled) {
     EXPECT_LT(soft(4, 1.0, 0), 1000);
     EXPECT_EQ(Search::scaledSoftLimit(500, 500, 4, 1.0, 0), 500);  // movetime
     EXPECT_EQ(Search::scaledSoftLimit(0, 0, 0, 0.0, 0), 0);        // Untimed
+}
+
+// -----------------------------------------------------------------------------
+// Commands during a search, which only loop() reads
+// -----------------------------------------------------------------------------
+namespace {
+
+// Input that blocks until the test sends the next line
+class LineInput : public std::streambuf {
+public:
+    void send(const std::string& line) {
+        std::scoped_lock lock(mutex_);
+        pending_ += line + "\n";
+        ready_.notify_all();
+    }
+    void close() {
+        std::scoped_lock lock(mutex_);
+        closed_ = true;
+        ready_.notify_all();
+    }
+
+private:
+    int_type underflow() override {
+        std::unique_lock lock(mutex_);
+        ready_.wait(lock, [this] { return closed_ || !pending_.empty(); });
+        if (pending_.empty()) return traits_type::eof();
+        current_ = std::move(pending_);
+        pending_.clear();
+        setg(current_.data(), current_.data(), current_.data() + current_.size());
+        return traits_type::to_int_type(current_.front());
+    }
+
+    std::mutex mutex_{};
+    std::condition_variable ready_{};
+    std::string pending_{};
+    std::string current_{};
+    bool closed_{false};
+};
+
+// Output the test may read while the engine writes
+class SharedOutput : public std::streambuf {
+public:
+    std::string text() {
+        std::scoped_lock lock(mutex_);
+        return text_;
+    }
+    // The bound only keeps a broken engine from hanging the test
+    bool waitFor(const std::string& part, int count = 1) {
+        std::unique_lock lock(mutex_);
+        return written_.wait_for(lock, std::chrono::seconds(60), [&] {
+            int found = 0;
+            for (size_t at = text_.find(part); at != std::string::npos;
+                 at = text_.find(part, at + 1)) {
+                ++found;
+            }
+            return found >= count;
+        });
+    }
+
+private:
+    std::streamsize xsputn(const char* data, std::streamsize size) override {
+        std::scoped_lock lock(mutex_);
+        text_.append(data, static_cast<size_t>(size));
+        written_.notify_all();
+        return size;
+    }
+    int_type overflow(int_type c) override {
+        const char byte = traits_type::to_char_type(c);
+        xsputn(&byte, 1);
+        return c;
+    }
+
+    std::mutex mutex_{};
+    std::condition_variable written_{};
+    std::string text_{};
+};
+
+// An engine reading its commands on a thread of its own, as from a GUI
+struct Gui {
+    UCI uci;
+    LineInput input;
+    SharedOutput output;
+    std::istream in{&input};
+    std::ostream out{&output};
+    std::thread engine{[this] { uci.loop(in, out); }};
+
+    ~Gui() {
+        input.send("stop\nquit");
+        input.close();
+        engine.join();
+    }
+    void send(const std::string& line) { input.send(line); }
+    bool waitFor(const std::string& part, int count = 1) { return output.waitFor(part, count); }
+};
+
+int countOf(const std::string& text, const std::string& part) {
+    int found = 0;
+    for (size_t at = text.find(part); at != std::string::npos; at = text.find(part, at + 1)) {
+        ++found;
+    }
+    return found;
+}
+
+// The move of the last bestmove line
+std::string lastBestMove(const std::string& text) {
+    std::istringstream line(text.substr(text.rfind("bestmove ") + 9));
+    std::string move;
+    line >> move;
+    return move;
+}
+
+// Long enough for a move that is not being held back to show up. A slow machine can only
+// make a check after it pass, never fail
+void giveTimeToAnswer() { std::this_thread::sleep_for(std::chrono::milliseconds(300)); }
+
+}  // namespace
+
+TEST(UCITest, StopEndsAnInfiniteSearch) {
+    Gui gui;
+    gui.send("position startpos");
+    gui.send("go infinite");
+    ASSERT_TRUE(gui.waitFor("info depth 6 ")) << gui.output.text();
+    gui.send("isready");
+    ASSERT_TRUE(gui.waitFor("readyok")) << gui.output.text();
+    EXPECT_FALSE(has(gui.output.text(), "bestmove")) << gui.output.text();
+
+    gui.send("stop");
+    gui.send("isready");
+    ASSERT_TRUE(gui.waitFor("readyok", 2));
+    const std::string out = gui.output.text();
+    ASSERT_EQ(countOf(out, "bestmove "), 1) << out;
+    EXPECT_FALSE(gui.uci.parseMove(lastBestMove(out)).isNull()) << out;
+}
+
+TEST(UCITest, AStopSentRightAfterGoIsNotLost) {
+    Gui gui;
+    for (int i = 1; i <= 20; ++i) {
+        gui.send("go infinite\nstop");
+        ASSERT_TRUE(gui.waitFor("bestmove ", i)) << i;
+    }
+    EXPECT_FALSE(has(gui.output.text(), "bestmove 0000"));
+}
+
+TEST(UCITest, InfiniteHoldsTheMoveAfterTheSearchIsOver) {
+    Gui gui;
+    gui.send(kBareKings);
+    gui.send("go infinite");
+    ASSERT_TRUE(gui.waitFor("info depth 64 "));  // No depth is left to search
+    giveTimeToAnswer();
+    EXPECT_FALSE(has(gui.output.text(), "bestmove"));
+    gui.send("stop");
+    ASSERT_TRUE(gui.waitFor("bestmove "));
+
+    gui.send("position fen 6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1");
+    gui.send("go infinite");
+    ASSERT_TRUE(gui.waitFor(" score mate 1 "));
+    giveTimeToAnswer();
+    EXPECT_EQ(countOf(gui.output.text(), "bestmove "), 1);
+    gui.send("stop");
+    ASSERT_TRUE(gui.waitFor("bestmove a1a8"));
+}
+
+TEST(UCITest, ANewPositionStopsTheSearchFirst) {
+    Gui gui;
+    gui.send("position startpos");
+    gui.send("go infinite");
+    gui.send("position startpos moves e2e4");
+    ASSERT_TRUE(gui.waitFor("bestmove "));
+    gui.send("go depth 3");
+    ASSERT_TRUE(gui.waitFor("bestmove ", 2));
+    EXPECT_EQ(gui.uci.board().pieceAt(Square::SQ_E4), Piece::W_PAWN);
+    const std::string out = gui.output.text();
+    EXPECT_FALSE(gui.uci.parseMove(lastBestMove(out)).isNull()) << out;
+    EXPECT_FALSE(has(out, "illegal")) << out;
+}
+
+TEST(UCITest, PonderingWaitsForPonderhit) {
+    Gui gui;
+    gui.send("position startpos moves e2e4 e7e5");
+    gui.send("go ponder wtime 1000 btime 1000");  // At most 120 ms once the clock runs
+    ASSERT_TRUE(gui.waitFor("info depth 6 "));
+    giveTimeToAnswer();
+    EXPECT_FALSE(has(gui.output.text(), "bestmove"));
+    gui.send("ponderhit");
+    ASSERT_TRUE(gui.waitFor("bestmove "));
+    ASSERT_TRUE(gui.waitFor(" ponder ")) << gui.output.text();
+
+    gui.send(kBareKings);
+    gui.send("go ponder depth 2");  // Over at once, and still waiting
+    ASSERT_TRUE(gui.waitFor("info depth 2 ", 2));
+    giveTimeToAnswer();
+    EXPECT_EQ(countOf(gui.output.text(), "bestmove "), 1);
+    gui.send("ponderhit");
+    ASSERT_TRUE(gui.waitFor("bestmove ", 2));
+}
+
+TEST(UCITest, PonderhitEndsASearchWithoutLimits) {
+    Gui gui;
+    gui.send("go ponder");
+    ASSERT_TRUE(gui.waitFor("info depth 6 "));
+    EXPECT_FALSE(has(gui.output.text(), "bestmove"));
+    gui.send("ponderhit");
+    ASSERT_TRUE(gui.waitFor("bestmove "));
+}
+
+TEST(UCITest, ASingleCommandIgnoresInfiniteAndPonder) {
+    for (const char* go : {"go infinite", "go ponder"}) {
+        UCI uci;
+        std::ostringstream out;
+        uci.processCommand(go, out);
+        EXPECT_EQ(countOf(out.str(), "bestmove "), 1) << go;
+    }
+}
+
+TEST(UCITest, StopAndPonderhitWithoutASearchAreIgnored) {
+    Gui gui;
+    gui.send("stop");
+    gui.send("ponderhit");
+    gui.send("isready");
+    ASSERT_TRUE(gui.waitFor("readyok"));
+    EXPECT_EQ(gui.output.text(), "readyok\n");
+}
+
+TEST(UCITest, TheEndOfTheInputStopsOnlyWhatWouldNotEnd) {
+    const auto run = [](const std::string& commands) {
+        UCI uci;
+        std::istringstream in(commands);
+        std::ostringstream out;
+        uci.loop(in, out);
+        return out.str();
+    };
+    for (const char* end : {"", "quit\n"}) {
+        // A limit of its own is kept
+        EXPECT_TRUE(has(run(std::string("go depth 6\n") + end), "info depth 6 "));
+        for (const char* go : {"go infinite\n", "go ponder wtime 1000 btime 1000\n"}) {
+            EXPECT_EQ(countOf(run(std::string(go) + end), "bestmove "), 1) << go << end;
+        }
+    }
+    // 'quit' does not wait out a long clock
+    const auto start = std::chrono::steady_clock::now();
+    EXPECT_TRUE(has(run("go wtime 36000000 btime 36000000\nquit\n"), "bestmove "));
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(60));
 }

@@ -69,9 +69,21 @@ long long Search::elapsedMs() const {
     return std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
 }
 
+// Starts the clock when it first sees that the ponder move was played
+bool Search::pondering() {
+    if (ponder_ && !ponder_->load(std::memory_order_relaxed)) {
+        ponder_ = nullptr;
+        startTime_ = std::chrono::steady_clock::now();
+    }
+    return ponder_ != nullptr;
+}
+
 // Called once per node. The clock is read only every 2048 nodes, and never without a
 // limit, so untimed searches stay deterministic
 bool Search::outOfTime() {
+    // Depth 1 is left to finish: it takes no time and gives a searched move
+    if (stop_ && rootDepth_ > 1 && stop_->load(std::memory_order_relaxed)) aborted_ = true;
+    if (pondering()) return aborted_;
     if (nodeLimit_ > 0 && nodes_ >= nodeLimit_) aborted_ = true;
     if (!aborted_ && hardMs_ > 0 && (nodes_ & 2047) == 0) aborted_ = elapsedMs() >= hardMs_;
     return aborted_;
@@ -878,6 +890,8 @@ SearchInfo Search::think(Board& board, const SearchLimits& limits,
     aborted_ = false;
     hardMs_ = limits.hardMs;
     nodeLimit_ = limits.nodes;
+    stop_ = limits.stop;
+    ponder_ = limits.ponder;
     longestNullRun_ = 0;
     singularSearches_ = 0;
     singularNesting_ = 0;
@@ -941,7 +955,7 @@ SearchInfo Search::think(Board& board, const SearchLimits& limits,
                 ? limits.softMs
                 : scaledSoftLimit(limits.softMs, limits.hardMs, stableDepths, bestShare,
                                   previousScore - score);
-        if (softMs > 0 && elapsedMs() >= softMs) break;
+        if (!pondering() && softMs > 0 && elapsedMs() >= softMs) break;
 
         // A mate ends the search, but pruning may have hidden a shorter one: only once the
         // depth is well past its length
