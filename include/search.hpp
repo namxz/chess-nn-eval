@@ -172,6 +172,9 @@ private:
     // Material + piece-square table or neural evaluation (side-to-move POV)
     int evaluate(const Board& board);
 
+    // The same, taken from the cached entry where it has it
+    int cachedEvaluation(const Board& board, const TTEntry& entry);
+
     // Longest line quiescence may add below the main search, check evasions included
     static constexpr int kMaxQuiescePly = 12;
 

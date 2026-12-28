@@ -125,6 +125,12 @@ int Search::evaluate(const Board& board) {
     return (board.sideToMove() == Colour::WHITE) ? score : -score;
 }
 
+int Search::cachedEvaluation(const Board& board, const TTEntry& entry) {
+    // A saturated one is not exact (only extreme weights get there), so it is redone
+    const bool usable = entry.eval != TTEntry::kNoEval && std::abs(entry.eval) < TTEntry::kMaxEval;
+    return usable ? entry.eval : evaluate(board);
+}
+
 // =============================================================================
 // isRepetition() — returns true if position occurred in history or search line
 // =============================================================================
@@ -195,6 +201,19 @@ std::optional<int> ttCutoff(const TTEntry& entry, int alpha, int beta, int ply) 
         return score;
     }
     return std::nullopt;
+}
+
+// A searched score judges better than a static one where its bound points past it.
+// Mate scores are no judgement of material, and near the 50-move limit a cached score
+// may come from a fresher clock. 'lower' lets an upper bound pull the evaluation down
+int refinedEval(const TTEntry& entry, int eval, int halfmoveClock, bool lower) {
+    if (entry.flag == TTFlag::NONE || Score::isMateScore(entry.score) || halfmoveClock >= 90) {
+        return eval;
+    }
+    const bool better = entry.flag == TTFlag::EXACT ||
+                        (entry.flag == TTFlag::LOWERBOUND ? entry.score > eval
+                                                          : lower && entry.score < eval);
+    return better ? entry.score : eval;
 }
 
 }  // namespace
@@ -296,8 +315,9 @@ int Search::quiesce(Board& board, int alpha, int beta, int ply, int pliesLeft) {
     }
     const int originalAlpha = alpha;
     Move bestMove = ttEntry.bestMove;
+    int eval = TTEntry::kNoEval;  // Stays so in check, where none is needed
     auto save = [&](int score, TTFlag flag) {
-        tt_.store(board.key(), bestMove, scoreToTT(score, ply), 0, flag);
+        tt_.store(board.key(), bestMove, scoreToTT(score, ply), 0, flag, eval);
         return score;
     };
 
@@ -325,7 +345,8 @@ int Search::quiesce(Board& board, int alpha, int beta, int ply, int pliesLeft) {
 
     int standPat = 0;
     if (!inCheck) {
-        standPat = evaluate(board);
+        eval = cachedEvaluation(board, ttEntry);
+        standPat = refinedEval(ttEntry, eval, board.halfmoveClock(), true);
         if (standPat >= beta) return save(beta, TTFlag::LOWERBOUND);
         if (standPat > alpha) alpha = standPat;
         if (pliesLeft <= 0) return alpha;
@@ -343,6 +364,7 @@ int Search::quiesce(Board& board, int alpha, int beta, int ply, int pliesLeft) {
 
         Board copy = board;
         copy.makeMove(m);
+        tt_.prefetch(copy.key());
 
         // Skip captures that cannot lift the score to alpha, unless they give check
         if (deltaPruning && !m.isPromotion()) {
@@ -560,7 +582,11 @@ int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply, int
     const Colour us = board.sideToMove();
     const bool prunable = !pvNode && !inCheck && !Score::isMateScore(alpha) &&
                           !Score::isMateScore(beta);
-    const int staticEval = prunable ? evaluate(board) : 0;
+    const int eval = inCheck ? TTEntry::kNoEval : cachedEvaluation(board, ttEntry);
+    // What pruning goes by; unused in check. Upper bounds are left out here: they come
+    // largely from pruned nodes and made the tree grow
+    const int staticEval =
+        inCheck ? 0 : refinedEval(ttEntry, eval, board.halfmoveClock(), false);
 
     // Reverse futility pruning
     if (prunable && depth <= kRfpMaxDepth && staticEval - kRfpMargin * depth >= beta) {
@@ -596,6 +622,7 @@ int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply, int
     for (size_t i = 0; i < moves.size(); ++i) {
         Board copy = board;
         copy.makeMove(moves[i]);
+        tt_.prefetch(copy.key());
 
         // Only once a move that avoids mate has been searched, so that no node returns
         // -INF or a mate that the skipped moves would have escaped. Checks are kept
@@ -642,7 +669,7 @@ int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply, int
     if (flag == TTFlag::UPPERBOUND && !ttMove.isNull()) bestMove = ttMove;
 
     // TT store: key, bestMove, score, depth, flag
-    tt_.store(hash, bestMove, scoreToTT(bestScore, ply), depth, flag);
+    tt_.store(hash, bestMove, scoreToTT(bestScore, ply), depth, flag, eval);
 
     return bestScore;
 }
@@ -752,6 +779,7 @@ SearchInfo Search::think(Board& board, const SearchLimits& limits,
     // The line pushes the root itself; twice in the list would shift the side to move
     if (!historyKeys_.empty() && historyKeys_.back() == board.key()) historyKeys_.pop_back();
     accumulator_.computed = false;  // The weights may have changed since the last search
+    tt_.newSearch();
 
     // Old statistics fade, and killers belong to the plies of the previous root
     for (auto& byFrom : history_) {

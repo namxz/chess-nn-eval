@@ -316,3 +316,10 @@ TEST(UCITest, EvalFileLoadsAndKeepsTheOldNetworkOnFailure) {
     std::filesystem::remove(good);
     std::filesystem::remove(bad);
 }
+
+TEST(UCITest, AnEmptyClockIsCountedInNodes) {
+    EXPECT_GT(UCI::clockLimits(64, 0, 100).nodes, 0);
+    EXPECT_GT(UCI::clockLimits(64, -10, 0).nodes, 0);
+    EXPECT_EQ(UCI::clockLimits(64, 1, 0).nodes, 0);
+    EXPECT_EQ(UCI::clockLimits(64, 60'000, 0).nodes, 0);
+}

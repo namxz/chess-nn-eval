@@ -767,3 +767,95 @@ TEST_F(SearchTest, QuiescenceEntriesDoNotEvictSearches) {
     tt.store(second, Move{}, 20, 1, TTFlag::EXACT);
     EXPECT_TRUE(tt.probe(second, entry));
 }
+
+// -----------------------------------------------------------------------------
+// Transposition table clusters: replacement, ageing and what an entry keeps
+// -----------------------------------------------------------------------------
+namespace {
+
+// Distinct positions that all fall into one cluster
+Key sameCluster(int i) { return (static_cast<Key>(i) << 48) | 5; }
+
+bool holds(const TranspositionTable& table, int i) {
+    TTEntry entry;
+    return table.probe(sameCluster(i), entry);
+}
+
+}  // namespace
+
+TEST_F(SearchTest, FullClusterGivesUpItsShallowestEntry) {
+    const int depths[] = {9, 3, 7, 8};
+    for (int i = 0; i < 4; ++i) tt.store(sameCluster(i), Move{}, 0, depths[i], TTFlag::EXACT);
+    for (int i = 0; i < 4; ++i) ASSERT_TRUE(holds(tt, i)) << i;
+
+    tt.store(sameCluster(4), Move{}, 0, 1, TTFlag::EXACT);
+    EXPECT_TRUE(holds(tt, 4));
+    EXPECT_FALSE(holds(tt, 1));
+    for (int i : {0, 2, 3}) EXPECT_TRUE(holds(tt, i)) << i;
+}
+
+TEST_F(SearchTest, EntriesOfEarlierSearchesAgeOut) {
+    tt.store(sameCluster(0), Move{}, 0, 8, TTFlag::EXACT);
+    for (int search = 0; search < 3; ++search) tt.newSearch();
+    for (int i = 1; i < 4; ++i) tt.store(sameCluster(i), Move{}, 0, 2, TTFlag::EXACT);
+
+    tt.store(sameCluster(4), Move{}, 0, 1, TTFlag::EXACT);
+    EXPECT_FALSE(holds(tt, 0));  // Deepest, but three searches old
+    for (int i = 1; i < 5; ++i) EXPECT_TRUE(holds(tt, i)) << i;
+}
+
+TEST_F(SearchTest, SamePositionKeepsAClearlyDeeperResultOfThisSearch) {
+    const Move first(Square::SQ_E2, Square::SQ_E4);
+    tt.store(1, first, 10, 9, TTFlag::EXACT);
+    TTEntry entry;
+
+    tt.store(1, Move{}, 20, 0, TTFlag::LOWERBOUND);
+    ASSERT_TRUE(tt.probe(1, entry));
+    EXPECT_EQ(entry.depth, 9);
+
+    tt.store(1, Move{}, 30, 8, TTFlag::LOWERBOUND);  // Not clearly shallower
+    ASSERT_TRUE(tt.probe(1, entry));
+    EXPECT_EQ(entry.score, 30);
+    EXPECT_EQ(entry.bestMove, first);  // A result without a move keeps the old one
+
+    tt.newSearch();
+    tt.store(1, Move{}, 40, 0, TTFlag::UPPERBOUND);
+    ASSERT_TRUE(tt.probe(1, entry));
+    EXPECT_EQ(entry.depth, 0);
+    EXPECT_EQ(entry.bestMove, first);
+}
+
+TEST_F(SearchTest, CacheStoresTheEvaluationSaturatedAndTheFullScore) {
+    TTEntry entry;
+    tt.store(1, Move{}, Score::mateIn(3), 4, TTFlag::EXACT, -123);
+    ASSERT_TRUE(tt.probe(1, entry));
+    EXPECT_EQ(entry.score, Score::mateIn(3));
+    EXPECT_EQ(entry.eval, -123);
+
+    tt.store(1, Move{}, 5, 4, TTFlag::EXACT);  // No evaluation: the known one stays
+    ASSERT_TRUE(tt.probe(1, entry));
+    EXPECT_EQ(entry.eval, -123);
+
+    tt.store(2, Move{}, 0, 1, TTFlag::EXACT, 80'000);
+    ASSERT_TRUE(tt.probe(2, entry));
+    EXPECT_EQ(entry.eval, TTEntry::kMaxEval);
+    tt.store(3, Move{}, 0, 1, TTFlag::EXACT, -80'000);
+    ASSERT_TRUE(tt.probe(3, entry));
+    EXPECT_EQ(entry.eval, -TTEntry::kMaxEval);
+    tt.store(4, Move{}, 0, 1, TTFlag::EXACT);
+    ASSERT_TRUE(tt.probe(4, entry));
+    EXPECT_EQ(entry.eval, TTEntry::kNoEval);
+}
+
+TEST_F(SearchTest, QuiescenceReusesTheCachedEvaluation) {
+    Board board;
+    board.setStartingPosition();
+    MoveList moves;
+    generateLegalMoves(board, moves);
+    for (const Move& m : moves) {  // A bound that settles nothing, with a marked evaluation
+        Board child = board;
+        child.makeMove(m);
+        tt.store(child.key(), Move{}, 5000, 0, TTFlag::UPPERBOUND, -500);
+    }
+    EXPECT_EQ(Search(tt).think(board, 1).score, 500);
+}
