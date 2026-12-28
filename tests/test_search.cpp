@@ -699,7 +699,7 @@ TEST_F(SearchTest, QuietMovesSearchedInVainLoseHistory) {
     Board board;
     ASSERT_TRUE(board.setFen(kKiwipete));
     Search search(tt);
-    search.think(board, 6);
+    search.think(board, 8);
 
     int negative = 0;
     int positive = 0;
@@ -937,4 +937,37 @@ TEST_F(SearchTest, SearchFillsFadesAndClearsTheMoveHistories) {
     const HistoryTotals cleared = totals(search.histories());
     EXPECT_EQ(cleared.continuation, 0);
     EXPECT_EQ(cleared.capture, 0);
+}
+
+// -----------------------------------------------------------------------------
+// Singular extensions
+// -----------------------------------------------------------------------------
+TEST_F(SearchTest, SingularSearchNeverLeavesOutTheOnlyMove) {
+    TTEntry entry;
+    entry.bestMove = Move(Square::SQ_E2, Square::SQ_E4);
+    entry.depth = 8;
+    entry.flag = TTFlag::LOWERBOUND;
+    EXPECT_TRUE(Search::isSingularCandidate(entry, 8, 2));
+    EXPECT_FALSE(Search::isSingularCandidate(entry, 8, 1));
+    EXPECT_FALSE(Search::isSingularCandidate(entry, 6, 30));   // Too shallow a node
+    EXPECT_FALSE(Search::isSingularCandidate(entry, 12, 30));  // Too shallow a bound
+
+    entry.flag = TTFlag::UPPERBOUND;
+    EXPECT_FALSE(Search::isSingularCandidate(entry, 8, 30));
+    entry.flag = TTFlag::EXACT;
+    EXPECT_TRUE(Search::isSingularCandidate(entry, 8, 30));
+    entry.score = Score::mateIn(5);
+    EXPECT_FALSE(Search::isSingularCandidate(entry, 8, 30));
+    entry.score = 0;
+    entry.bestMove = Move{};
+    EXPECT_FALSE(Search::isSingularCandidate(entry, 8, 30));
+}
+
+TEST_F(SearchTest, SingularSearchNeverRecursesIntoItself) {
+    Board board;
+    ASSERT_TRUE(board.setFen(kKiwipete));
+    Search search(tt);
+    search.think(board, 12);
+    EXPECT_GT(search.singularSearches(), 0);
+    EXPECT_EQ(search.deepestSingularNesting(), 1);
 }

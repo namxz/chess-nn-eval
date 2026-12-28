@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdlib>
 #include <functional>
+#include <optional>
 #include <vector>
 
 #include "board.hpp"
@@ -110,6 +111,12 @@ public:
     Move killerMove(int ply, int slot) const { return killers_[ply][slot]; }
     const MoveHistories& histories() const { return histories_; }
     int longestNullRun() const { return longestNullRun_; }  // Null moves in a row, last search
+    // Singular verification searches of the last search, and how many were ever nested
+    long long singularSearches() const { return singularSearches_; }
+    int deepestSingularNesting() const { return deepestSingularNesting_; }
+
+    // Whether the cached move of a node is worth testing for being the only good one
+    static bool isSingularCandidate(const TTEntry& entry, int depth, size_t moveCount);
 
     // Bounded as every history is (see history.hpp), so none outranks killers or captures
     static constexpr int kMaxHistory = ::kMaxHistory;
@@ -131,6 +138,9 @@ private:
     bool outOfTime();
 
     int longestNullRun_{0};
+    long long singularSearches_{0};
+    int singularNesting_{0};
+    int deepestSingularNesting_{0};
 
     int rootDepth_{0};  // Depth of the running iteration; limits the check extensions
 
@@ -162,10 +172,13 @@ private:
     // Continuation history of pairs of moves, and capture history
     MoveHistories histories_{};
 
-    // What led from each ply of the line to the next; no piece after a null move
+    // Per ply of the line: the move leading on from it (no piece after a null move), its
+    // static evaluation (kNoEval in check) and the move a singular search leaves out
     struct PlyState {
         Move move{};
         Piece piece{Piece::NONE};
+        int staticEval{TTEntry::kNoEval};
+        Move excluded{};
     };
     PlyState stack_[kMaxPly]{};
 
@@ -184,9 +197,18 @@ private:
     void rewardCutoff(const Board& board, Move best, const MoveList& quietsTried,
                       const MoveList& capturesTried, int depth, int ply);
 
-    // Plies to take off a late quiet move; 'index' counts the moves before it
-    int lateMoveReduction(Move m, size_t index, int depth, int ply, bool pvNode,
-                          int history) const;
+    // Plies to take off a late move that is quiet or loses material; 'index' counts the
+    // moves before it
+    int lateMoveReduction(const Board& board, Move m, size_t index, int depth, int ply,
+                          bool pvNode, bool improving, int history) const;
+
+    // Cuts off a whole zero-window node without searching its moves: reverse futility,
+    // razoring and null move pruning
+    std::optional<int> pruneNode(Board& board, int depth, int alpha, int beta, int staticEval,
+                                 bool improving, int ply, int nullRun);
+
+    // Searches every move but 'excluded' at about half the depth, against 'beta'
+    int searchWithout(Board& board, Move excluded, int depth, int beta, int ply);
 
     // Scores a move for ordering (higher = search first)
     int scoreMove(const Board& board, const Move& m, const Move& ttMove, int ply,
