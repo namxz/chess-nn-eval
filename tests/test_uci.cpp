@@ -68,6 +68,11 @@ TEST(UCITest, PositionAndGo) {
     // Must return an info line and a valid bestmove
     EXPECT_NE(searchOutput.find("info depth 1"), std::string::npos);
     EXPECT_NE(searchOutput.find("bestmove "), std::string::npos);
+
+    // The info line ends with the principal variation, which starts with the best move
+    const size_t best = searchOutput.find("bestmove ");
+    const std::string bestMove = searchOutput.substr(best + 9, searchOutput.find('\n', best) - best - 9);
+    EXPECT_NE(searchOutput.find(" pv " + bestMove + "\n"), std::string::npos) << searchOutput;
 }
 
 // -----------------------------------------------------------------------------

@@ -166,3 +166,88 @@ TEST_F(SearchTest, QuiescenceFindsMatingCapture) {
     EXPECT_EQ(info.bestMove, Move(Square::SQ_D2, Square::SQ_D8));
     EXPECT_EQ(info.score, Score::mateIn(3));
 }
+
+// -----------------------------------------------------------------------------
+// Test 8: Every depth reports a principal variation that can be played out
+// It starts with the best move, is no longer than the depth, and each move is legal
+// in the position the previous ones lead to.
+// -----------------------------------------------------------------------------
+namespace {
+
+bool isLegalIn(const Board& board, Move m) {
+    MoveList moves;
+    generateLegalMoves(board, moves);
+    for (size_t i = 0; i < moves.size(); ++i) {
+        if (moves[i] == m) return true;
+    }
+    return false;
+}
+
+void expectPlayablePv(const Board& root, const SearchInfo& info) {
+    ASSERT_FALSE(info.pv.empty()) << "depth " << info.depth;
+    EXPECT_EQ(info.pv.front(), info.bestMove) << "depth " << info.depth;
+    EXPECT_LE(info.pv.size(), static_cast<size_t>(info.depth));
+    EXPECT_LE(info.pv.size(), SearchInfo::kMaxPvLength);
+
+    Board board = root;
+    for (size_t ply = 0; ply < info.pv.size(); ++ply) {
+        ASSERT_TRUE(isLegalIn(board, info.pv[ply])) << "depth " << info.depth << " ply " << ply;
+        board.makeMove(info.pv[ply]);
+    }
+}
+
+}  // namespace
+
+TEST_F(SearchTest, ReportsPlayablePvAtEveryDepth) {
+    const char* fens[] = {
+        "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+        "r2qkb1r/pp2nppp/3p4/2pNN3/2B1P3/8/PPPP1PPP/R1BbK2R w KQkq - 0 1",
+    };
+    for (const char* fen : fens) {
+        Board board;
+        ASSERT_TRUE(board.setFen(fen)) << fen;
+        const Board root = board;
+        tt.clear();
+
+        int reports = 0;
+        SearchInfo result = Search(tt).think(board, 4, {}, 0, [&](const SearchInfo& info) {
+            ++reports;
+            expectPlayablePv(root, info);
+        });
+        EXPECT_GT(reports, 0) << fen;
+        // A real line, not just the best move: rules out a fallback-only PV. The mate
+        // position is exempt, as quiescence finds its mate at depth 1 and the search stops
+        if (!Score::isMateScore(result.score)) {
+            EXPECT_EQ(result.depth, 4) << fen;
+            EXPECT_GE(result.pv.size(), 2u) << fen;
+        }
+        expectPlayablePv(root, result);
+    }
+}
+
+TEST_F(SearchTest, PvOfMateInOneIsTheMatingMove) {
+    Board board;
+    ASSERT_TRUE(board.setFen("6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1"));
+    SearchInfo info = Search(tt).think(board, 3);
+
+    ASSERT_EQ(info.pv.size(), 1u);  // Nothing follows mate
+    EXPECT_EQ(info.pv[0], Move(Square::SQ_A1, Square::SQ_A8));
+    EXPECT_EQ(info.score, Score::mateIn(1));
+}
+
+TEST_F(SearchTest, PvFallsBackToBestMoveAfterRootCacheHit) {
+    // The second search finds every depth already cached at the root, so the tree
+    // yields no line; the report must still carry the best move as its PV
+    Board board;
+    board.setStartingPosition();
+    const Board root = board;
+    Search search(tt);
+    SearchInfo first = search.think(board, 4);
+    expectPlayablePv(root, first);
+
+    SearchInfo again = search.think(board, 3, {}, 0, [&](const SearchInfo& info) {
+        expectPlayablePv(root, info);
+    });
+    expectPlayablePv(root, again);
+}

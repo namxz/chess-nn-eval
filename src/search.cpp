@@ -432,6 +432,39 @@ void Search::clear() {
 }
 
 // =============================================================================
+// rootPv() — the line reported for one completed depth
+// =============================================================================
+
+namespace {
+
+// The searched line, or just bestMove when the root returned without one (TT cutoff).
+// Replays it from the root and keeps the longest legal prefix of at most maxLength
+// moves, so a reported line can always be played out
+std::vector<Move> rootPv(const Board& root, const std::vector<Move>& line, Move bestMove,
+                         size_t maxLength) {
+    std::vector<Move> candidate = line;
+    if (candidate.empty() || candidate.front() != bestMove) candidate = {bestMove};
+
+    std::vector<Move> legal;
+    Board board = root;
+    for (const Move& m : candidate) {
+        if (legal.size() >= maxLength || m.isNull()) break;
+
+        MoveList moves;
+        generateLegalMoves(board, moves);
+        bool found = false;
+        for (size_t i = 0; i < moves.size() && !found; ++i) found = (moves[i] == m);
+        if (!found) break;
+
+        board.makeMove(m);
+        legal.push_back(m);
+    }
+    return legal;
+}
+
+}  // namespace
+
+// =============================================================================
 // think() — Iterative deepening search up to maxDepth
 // =============================================================================
 
@@ -463,6 +496,8 @@ SearchInfo Search::think(Board& board, int maxDepth, const std::vector<Key>& gam
                 info.bestMove = entry.bestMove;
             }
         }
+        info.pv = rootPv(board, pv, info.bestMove,
+                         std::min(static_cast<size_t>(depth), SearchInfo::kMaxPvLength));
 
         if (onDepth) onDepth(info);
 

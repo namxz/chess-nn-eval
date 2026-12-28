@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <functional>
 #include <vector>
 
@@ -34,6 +35,13 @@ struct SearchInfo {
     int  score{0};    // Score from side-to-move's POV (centipawns or mate)
     int  depth{0};    // Depth reached
     long nodes{0};    // Total nodes visited
+
+    // Principal variation from the root, legal in sequence and at most
+    // min(depth, kMaxPvLength) moves. Starts with bestMove; empty only if bestMove is
+    // null or, after a corrupt cache entry, not legal
+    std::vector<Move> pv{};
+
+    static constexpr size_t kMaxPvLength = 32;
 };
 
 // Invoked after each completed iterative deepening depth
