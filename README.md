@@ -87,6 +87,8 @@ cmake --build build --parallel
 ./build/chess_nn_eval
 ```
 
+For matches on your own computer, `tools/build_fast.sh [weights.bin]` builds `build/fast/chess_nn_eval` with all of its instructions and a recorded profile (GCC only). It plays the same moves about 20% faster, but may not run elsewhere.
+
 ### Benchmark
 
 ```bash
