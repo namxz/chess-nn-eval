@@ -733,15 +733,14 @@ int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply, int
         }
     }
 
+    std::optional<CheckDetector> checks;  // Made once a move is about to be pruned
+
     for (size_t i = 0; i < moves.size(); ++i) {
         if (i == firstQuiet && i < lastQuiet) {
             orderMoves(moves, firstQuiet, lastQuiet,
                        [&](const Move& m) { return quietHistory(board, m, continuations); });
         }
         if (moves[i] == excluded) continue;
-        Board copy = board;
-        copy.makeMove(moves[i]);
-        tt_.prefetch(copy.key());
 
         // Only once a move that avoids mate has been searched, so that no node returns
         // -INF or a mate that the skipped moves would have escaped. Checks are kept
@@ -751,10 +750,14 @@ int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply, int
         const bool isKiller = moves[i] == killers_[ply][0] || moves[i] == killers_[ply][1];
         if (prunable && bestScore > -Score::MATE_BOUND &&
             (isPrunableMove(board, moves[i], depth, i, staticEval, alpha, improving) ||
-             (isQuiet && !isKiller && isBadHistory(depth, history))) &&
-            !isInCheck(copy, copy.sideToMove())) {
-            continue;
+             (isQuiet && !isKiller && isBadHistory(depth, history)))) {
+            if (!checks) checks.emplace(board);
+            if (!checks->givesCheck(moves[i])) continue;
         }
+        Board copy = board;
+        copy.makeMove(moves[i]);
+        tt_.prefetch(copy.key());
+
         historyKeys_.push_back(hash);
         stack_[ply].move = moves[i];
         stack_[ply].piece = board.pieceAt(moves[i].from());
