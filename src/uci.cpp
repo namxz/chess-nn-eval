@@ -127,7 +127,7 @@ void UCI::processCommand(const std::string& line, std::ostream& out) {
 
     if (cmd == "uci") {
         out << "id name chess-nn-eval\n";
-        out << "id author namxs-dev\n";
+        out << "id author namxz\n";
         out << "uciok\n" << std::flush;
     } else if (cmd == "isready") {
         out << "readyok\n" << std::flush;

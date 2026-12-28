@@ -1,7 +1,7 @@
 # chess-nn-eval
 
 > A UCI-compatible chess engine written in C++ with neural-network-based position evaluation.
-> The NN evaluator is trained from scratch in Python (see [nn-core-numpy](https://github.com/namxs-dev/nn-core-numpy)) and its weights are exported and loaded into the engine at runtime.
+> The NN evaluator is trained from scratch in Python (see [nn-core-numpy](https://github.com/namxz/nn-core-numpy)) and its weights are exported and loaded into the engine at runtime.
 
 ---
 
@@ -12,7 +12,7 @@ This project combines two components built from scratch:
 | Component | Language | Repo |
 |---|---|---|
 | Chess engine (board, move gen, search, UCI) | C++ | **this repo** |
-| Neural network core & training pipeline | Python / NumPy | [nn-core-numpy](https://github.com/namxs-dev/nn-core-numpy) |
+| Neural network core & training pipeline | Python / NumPy | [nn-core-numpy](https://github.com/namxz/nn-core-numpy) |
 
 The engine uses a **bitboard-based** board representation and **alpha-beta search** with iterative deepening. Instead of a hand-crafted evaluation function, it queries a small neural network trained to score positions from the side to move's perspective.
 
@@ -72,7 +72,7 @@ chess-nn-eval/
 
 ```bash
 # 1. Clone the repository
-git clone https://github.com/namxs-dev/chess-nn-eval.git
+git clone https://github.com/namxz/chess-nn-eval.git
 cd chess-nn-eval
 
 # 2. Configure (Debug or Release)
@@ -104,7 +104,7 @@ cmake --build build/wasm
 
 This produces `build/wasm/chess-engine.js` (an ES module) and `chess-engine.wasm`, which run in a single-threaded module Web Worker. The C API is documented in `include/engine_api.h`; its TypeScript types are in `wasm/chess-engine.d.ts`.
 
-> **Evaluation:** Web pages should use the classical evaluation (do not load `weights.bin`) until [issue #18](https://github.com/namxs-dev/chess-nn-eval/issues/18) is resolved.
+> **Evaluation:** Web pages should use the classical evaluation (do not load `weights.bin`) until [issue #18](https://github.com/namxz/chess-nn-eval/issues/18) is resolved.
 
 ---
 
@@ -123,7 +123,7 @@ The engine speaks the **Universal Chess Interface (UCI)** protocol. To use it:
 
 The trained weights are loaded from a binary file (`weights.bin`) at engine startup.
 
-To generate `weights.bin`, train a model in the [nn-core-numpy](https://github.com/namxs-dev/nn-core-numpy) repo and run:
+To generate `weights.bin`, train a model in the [nn-core-numpy](https://github.com/namxz/nn-core-numpy) repo and run:
 
 ```bash
 python export_weights.py --output weights.bin
