@@ -95,6 +95,10 @@ if (BUILD_TOOLS)
     target_link_libraries(eval_features PRIVATE chess_core)
     add_executable(datagen tools/datagen.cpp tools/datagen_main.cpp)
     target_link_libraries(datagen PRIVATE chess_native)
+    if (UNIX)  # Reads its input through mmap
+        add_executable(quiet_filter tools/quiet_filter.cpp tools/quiet_filter_main.cpp)
+        target_link_libraries(quiet_filter PRIVATE chess_core Threads::Threads)
+    endif()
 endif()
 
 # Unit tests — pulled in automatically via FetchContent
@@ -130,6 +134,9 @@ if (BUILD_TESTS)
         tools/datagen.cpp
     )
     target_include_directories(chess_tests PRIVATE tools)
+    if (UNIX)
+        target_sources(chess_tests PRIVATE tests/test_quiet_filter.cpp tools/quiet_filter.cpp)
+    endif()
 
     target_link_libraries(chess_tests PRIVATE
         chess_native
