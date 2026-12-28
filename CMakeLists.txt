@@ -19,6 +19,7 @@ add_library(chess_core STATIC
     src/movegen.cpp
     src/zobrist.cpp
     src/search.cpp
+    src/see.cpp
     src/evaluate.cpp
     src/engine_session.cpp
     src/nn/network.cpp
@@ -97,6 +98,7 @@ if (BUILD_TESTS)
         tests/test_board.cpp
         tests/test_movegen.cpp
         tests/test_search.cpp
+        tests/test_see.cpp
         tests/test_nn.cpp
         tests/test_uci.cpp
         tests/test_bench.cpp

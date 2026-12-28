@@ -276,17 +276,24 @@ TEST_F(SearchTest, HardLimitAbandonsTheRunningDepth) {
     ASSERT_TRUE(board.setFen(kKiwipete));
     const std::string before = board.toFen();
 
+    // Use up the time once a depth is so large that the next one must read the clock,
+    // which happens every 2048 nodes
     int reports = 0;
+    int slowDepth = 0;
     SearchInfo last;
     Search search(tt);
-    SearchInfo info = search.think(board, SearchLimits{5, 0, 200}, {}, [&](const SearchInfo& r) {
+    SearchInfo info = search.think(board, SearchLimits{20, 0, 200}, {}, [&](const SearchInfo& r) {
         ++reports;
         last = r;
-        if (r.depth == 2) std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        if (slowDepth == 0 && r.nodes > 4096) {
+            slowDepth = r.depth;
+            std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        }
     });
 
-    EXPECT_EQ(reports, 2);
-    EXPECT_EQ(info.depth, 2);
+    ASSERT_GT(slowDepth, 0);
+    EXPECT_EQ(reports, slowDepth);
+    EXPECT_EQ(info.depth, slowDepth);
     EXPECT_EQ(info.bestMove, last.bestMove);
     EXPECT_EQ(info.score, last.score);
     EXPECT_EQ(info.pv, last.pv);
@@ -296,7 +303,7 @@ TEST_F(SearchTest, HardLimitAbandonsTheRunningDepth) {
 
     TTEntry entry;  // The abandoned root left the cache alone
     ASSERT_TRUE(tt.probe(Zobrist::computeHash(board), entry));
-    EXPECT_EQ(entry.depth, 2);
+    EXPECT_EQ(entry.depth, slowDepth);
 }
 
 // Every queen can take several others, so depth 1 alone takes millions of nodes
@@ -735,4 +742,28 @@ TEST_F(SearchTest, PawnEndingsKeepTheirResultDespiteZugzwang) {
         EXPECT_GE(info.score, c.lowest) << c.fen;
         EXPECT_LE(info.score, c.highest) << c.fen;
     }
+}
+
+// -----------------------------------------------------------------------------
+// Quiescence uses the transposition table
+// -----------------------------------------------------------------------------
+TEST_F(SearchTest, QuiescenceCachesItsResultsAtDepthZero) {
+    Board board;
+    board.setStartingPosition();
+    Search(tt).think(board, 1);
+    board.makeMove(Move(Square::SQ_B1, Square::SQ_C3));
+    TTEntry entry;
+    ASSERT_TRUE(tt.probe(board.key(), entry));
+    EXPECT_EQ(entry.depth, 0);
+}
+
+TEST_F(SearchTest, QuiescenceEntriesDoNotEvictSearches) {
+    const Key first = 1;
+    const Key second = first + tt.entryCount();  // The same slot
+    TTEntry entry;
+    tt.store(first, Move{}, 10, 5, TTFlag::EXACT);
+    tt.store(second, Move{}, 20, 0, TTFlag::EXACT);
+    EXPECT_TRUE(tt.probe(first, entry));
+    tt.store(second, Move{}, 20, 1, TTFlag::EXACT);
+    EXPECT_TRUE(tt.probe(second, entry));
 }

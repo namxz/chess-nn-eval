@@ -66,6 +66,9 @@ public:
     void store(Key key, Move bestMove, int score, int depth, TTFlag flag) {
         size_t index = key & mask_;
 
+        // Quiescence (depth 0) stores so often that it would push out the searches
+        if (depth == 0 && table_[index].depth > 0 && table_[index].key != key) return;
+
         // Replace entry if new search was deeper or previous entry is stale
         if (depth >= table_[index].depth || table_[index].key != key) {
             table_[index].key = key;

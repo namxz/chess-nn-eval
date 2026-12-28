@@ -191,8 +191,6 @@ void initAttackTables() {
 // Square Attack Detection
 // -----------------------------------------------------------------------------
 
-namespace {
-
 // Pieces of 'attacker' that attack 's' when sliders are blocked by 'occupied'
 Bitboard attackersTo(const Board& board, Square s, Colour attacker, Bitboard occupied) {
     Bitboard queens = board.pieces(attacker, PieceType::QUEEN);
@@ -203,8 +201,6 @@ Bitboard attackersTo(const Board& board, Square s, Colour attacker, Bitboard occ
            (bishopAttacks(s, occupied) & (board.pieces(attacker, PieceType::BISHOP) | queens)) |
            (rookAttacks(s, occupied) & (board.pieces(attacker, PieceType::ROOK) | queens));
 }
-
-}  // namespace
 
 bool isSquareAttacked(const Board& board, Square s, Colour attacker, Bitboard occupied) {
     if (s == Square::SQ_NONE || attacker == Colour::NONE) return false;

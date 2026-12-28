@@ -4,8 +4,10 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <optional>
 
 #include "../include/movegen.hpp"
+#include "../include/see.hpp"
 #include "../include/zobrist.hpp"
 #include "../include/network.hpp"
 
@@ -185,6 +187,16 @@ int scoreFromTT(int score, int ply) {
     return score > 0 ? score - ply : score + ply;
 }
 
+// The cached score, if its bound settles a node with this window
+std::optional<int> ttCutoff(const TTEntry& entry, int alpha, int beta, int ply) {
+    const int score = scoreFromTT(entry.score, ply);
+    if (entry.flag == TTFlag::EXACT || (entry.flag == TTFlag::LOWERBOUND && score >= beta) ||
+        (entry.flag == TTFlag::UPPERBOUND && score <= alpha)) {
+        return score;
+    }
+    return std::nullopt;
+}
+
 }  // namespace
 
 // =============================================================================
@@ -196,6 +208,9 @@ namespace {
 // MVV-LVA lookup: index by PieceType (0=Pawn … 5=King)
 constexpr int kMvvLvaVictim[6]   = { 100, 200, 300, 400, 500, 600 };
 constexpr int kMvvLvaAttacker[6] = {   1,   2,   3,   4,   5,   6 };
+
+constexpr int kCaptureScore = 1'000'000;
+constexpr int kLosingCaptureScore = -1'000'000;  // Below every quiet move
 
 // Stable insertion sort, best first. Unlike std::sort, equal scores keep their order,
 // so every compiler searches the same tree; each move is scored only once
@@ -238,8 +253,12 @@ int Search::scoreMove(const Board& board, const Move& m,
     // 1. TT move — always search first
     if (m == ttMove) return 10'000'000;
 
-    // 2. Captures and promotions — by MVV-LVA (Most Valuable Victim, Least Valuable Attacker)
-    if (m.isCapture() || m.isPromotion()) return 1'000'000 + tacticalScore(board, m);
+    // 2. Captures and promotions — by MVV-LVA (Most Valuable Victim, Least Valuable Attacker),
+    // unless the exchange loses material: those come last
+    if (m.isCapture() || m.isPromotion()) {
+        const int base = see(board, m, 0) ? kCaptureScore : kLosingCaptureScore;
+        return base + tacticalScore(board, m);
+    }
 
     // 3. Killer moves — quiet moves that caused cutoffs at this ply
     if (ply < kMaxPly) {
@@ -268,6 +287,20 @@ int Search::quiesce(Board& board, int alpha, int beta, int ply, int pliesLeft) {
     if (outOfTime()) return 0;  // Discarded by the caller
     if (ply > 0 && isDrawByRule(board)) return 0;
 
+    // Any cached search is at least as deep as this one. Same limits as in alphaBeta
+    TTEntry ttEntry;
+    if (tt_.probe(board.key(), ttEntry) && ply > 0 && board.halfmoveClock() < 90) {
+        if (const auto score = ttCutoff(ttEntry, alpha, beta, ply)) {
+            return std::clamp(*score, alpha, beta);
+        }
+    }
+    const int originalAlpha = alpha;
+    Move bestMove = ttEntry.bestMove;
+    auto save = [&](int score, TTFlag flag) {
+        tt_.store(board.key(), bestMove, scoreToTT(score, ply), 0, flag);
+        return score;
+    };
+
     MoveList moves;
     bool inCheck = isInCheck(board, board.sideToMove());
 
@@ -293,7 +326,7 @@ int Search::quiesce(Board& board, int alpha, int beta, int ply, int pliesLeft) {
     int standPat = 0;
     if (!inCheck) {
         standPat = evaluate(board);
-        if (standPat >= beta) return beta;
+        if (standPat >= beta) return save(beta, TTFlag::LOWERBOUND);
         if (standPat > alpha) alpha = standPat;
         if (pliesLeft <= 0) return alpha;
         generateCaptures(board, moves);
@@ -302,8 +335,12 @@ int Search::quiesce(Board& board, int alpha, int beta, int ply, int pliesLeft) {
     // The margin is in units of material, which a network's output need not follow
     bool deltaPruning = !inCheck && !(nn_ && nn_->isLoaded());
 
-    orderMoves(moves, [&](const Move& m) { return tacticalScore(board, m); });
+    orderMoves(moves, [&](const Move& m) {
+        return m == ttEntry.bestMove ? kCaptureScore * 2 : tacticalScore(board, m);
+    });
     for (const Move& m : moves) {
+        if (!inCheck && !see(board, m, 0)) continue;  // Losing captures are not tried
+
         Board copy = board;
         copy.makeMove(m);
 
@@ -318,10 +355,13 @@ int Search::quiesce(Board& board, int alpha, int beta, int ply, int pliesLeft) {
 
         int score = -quiesce(copy, -beta, -alpha, ply + 1, pliesLeft - 1);
         if (aborted_) return 0;
-        if (score >= beta) return beta;
-        if (score > alpha) alpha = score;
+        if (score > alpha) {
+            alpha = score;
+            bestMove = m;
+        }
+        if (score >= beta) return save(beta, TTFlag::LOWERBOUND);
     }
-    return alpha;
+    return save(alpha, alpha > originalAlpha ? TTFlag::EXACT : TTFlag::UPPERBOUND);
 }
 
 // =============================================================================
@@ -413,10 +453,6 @@ void Search::rewardQuietCutoff(Colour us, Move best, const MoveList& tried, int 
 }
 
 // =============================================================================
-// alphaBeta() — core minimax search with alpha-beta pruning and TT
-// =============================================================================
-
-// =============================================================================
 // Pruning at shallow depth: only in zero-window nodes, out of check, away from mates
 // =============================================================================
 
@@ -451,6 +487,20 @@ bool isHopelessQuiet(int depth, size_t index, int staticEval, int alpha) {
     return late || futile;
 }
 
+// Exchanges losing more than this per ply left are not worth searching
+constexpr int kSeeMaxDepth = 6;
+constexpr int kSeeCaptureMargin = 100;
+constexpr int kSeeQuietMargin = 60;
+
+bool isPrunableMove(const Board& board, Move m, int depth, size_t index, int staticEval,
+                    int alpha) {
+    const bool isQuiet = !m.isCapture() && !m.isPromotion();
+    if (isQuiet && isHopelessQuiet(depth, index, staticEval, alpha)) return true;
+
+    const int margin = isQuiet ? kSeeQuietMargin : kSeeCaptureMargin;
+    return depth <= kSeeMaxDepth && !see(board, m, -margin * depth);
+}
+
 // Without pieces, having to move is often what loses (zugzwang)
 bool hasPieces(const Board& board, Colour c) {
     return board.pieces(c) & ~(board.pieces(c, PieceType::PAWN) | board.pieces(c, PieceType::KING));
@@ -471,6 +521,10 @@ bool Search::nullMoveCutsOff(const Board& board, int depth, int beta, int reduct
     repetitionStart_ = repetitionStart;
     return !aborted_ && score >= beta;
 }
+
+// =============================================================================
+// alphaBeta() — core minimax search with alpha-beta pruning and TT
+// =============================================================================
 
 int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply, int nullRun) {
     ++nodes_;
@@ -495,14 +549,7 @@ int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply, int
     TTEntry ttEntry;
     if (tt_.probe(hash, ttEntry) && ply > 0 && board.halfmoveClock() < 90 &&
         ttEntry.depth >= depth) {
-        int ttScore = scoreFromTT(ttEntry.score, ply);
-        if (ttEntry.flag == TTFlag::EXACT) {
-            return ttScore;
-        } else if (ttEntry.flag == TTFlag::LOWERBOUND && ttScore >= beta) {
-            return ttScore;
-        } else if (ttEntry.flag == TTFlag::UPPERBOUND && ttScore <= alpha) {
-            return ttScore;
-        }
+        if (const auto score = ttCutoff(ttEntry, alpha, beta, ply)) return *score;
     }
 
     // Internal iterative reduction: without a cached move the ordering is poor, so look
@@ -534,18 +581,11 @@ int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply, int
     MoveList moves;
     generateLegalMoves(board, moves);
 
-    // Move Ordering: if the Transposition Table has a best move for this position,
+    // Move ordering: the cached move first
     Move ttMove = ttEntry.bestMove;
     orderMoves(moves, [&](const Move& m) { return scoreMove(board, m, ttMove, ply); });
 
-
-    // Checkmate or stalemate detection
-    if (moves.size() == 0) {
-        if (isInCheck(board, board.sideToMove())) {
-            return Score::matedIn(ply);
-        }
-        return 0;  // Stalemate
-    }
+    if (moves.empty()) return inCheck ? Score::matedIn(ply) : 0;  // Mate or stalemate
 
     int bestScore = -Score::INF;
     Move bestMove = moves[0];
@@ -560,8 +600,8 @@ int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply, int
         // Only once a move that avoids mate has been searched, so that no node returns
         // -INF or a mate that the skipped moves would have escaped. Checks are kept
         const bool isQuiet = !moves[i].isCapture() && !moves[i].isPromotion();
-        if (prunable && bestScore > -Score::MATE_BOUND && isQuiet &&
-            isHopelessQuiet(depth, i, staticEval, alpha) &&
+        if (prunable && bestScore > -Score::MATE_BOUND &&
+            isPrunableMove(board, moves[i], depth, i, staticEval, alpha) &&
             !isInCheck(copy, copy.sideToMove())) {
             continue;
         }
