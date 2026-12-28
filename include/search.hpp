@@ -125,6 +125,15 @@ private:
     bool outOfTime();
 
     int longestNullRun_{0};
+
+    // Deepest node of the main search; bounds the recursion and the per-ply arrays
+    static constexpr int kMaxPly = 128;
+
+    // Principal variations: row 'ply' holds the line found from that ply on. Fixed
+    // arrays, so that no node allocates
+    Move pv_[kMaxPly][SearchInfo::kMaxPvLength]{};
+    size_t pvLength_[kMaxPly]{};
+    void updatePv(Move m, int ply);
     
     // Position history (Zobrist keys) for repetition detection
     std::vector<Key> historyKeys_{};
@@ -136,7 +145,6 @@ private:
     // -------------------------------------------------------------------------
 
     // Killer moves: 2 quiet moves per ply that caused a beta cutoff
-    static constexpr int kMaxPly = 64;
     Move killers_[kMaxPly][2]{};
 
     // History heuristic: [colour][from][to] — incremented on beta cutoffs
@@ -155,8 +163,15 @@ private:
     // pliesLeft counts down from kMaxQuiescePly; at 0 the static evaluation stands
     int quiesce(Board& board, int alpha, int beta, int ply, int pliesLeft = kMaxQuiescePly);
 
-    // Core negamax alpha-beta with TT
+    // Principal variation search: negamax alpha-beta with TT, where every move after the
+    // first only has to be shown not to beat it
     // nullRun counts the null moves played in a row to reach this node
-    int alphaBeta(Board& board, int depth, int alpha, int beta, int ply,
-                  std::vector<Move>& pv, int nullRun = 0);
+    int alphaBeta(Board& board, int depth, int alpha, int beta, int ply, int nullRun = 0);
+
+    // Searches the position after one move, 'reduction' plies shallower at first
+    int searchMove(Board& child, int depth, int alpha, int beta, int ply, int reduction,
+                   bool isFirst);
+
+    // One iteration at the root, in a window around the score of the previous one
+    int aspirationSearch(Board& board, int depth, int previous);
 };

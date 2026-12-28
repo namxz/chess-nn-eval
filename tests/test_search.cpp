@@ -6,6 +6,7 @@
 #include <thread>
 #include <type_traits>
 
+#include "bench.hpp"
 #include "board.hpp"
 #include "movegen.hpp"
 #include "search.hpp"
@@ -630,5 +631,48 @@ TEST_F(SearchTest, KillersAreQuietMoves) {
                 EXPECT_FALSE(killer.isPromotion()) << fen << " ply " << ply;
             }
         }
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Zero windows, re-searches and aspiration windows leave a sound result
+// -----------------------------------------------------------------------------
+TEST_F(SearchTest, PvAndScoreStaySoundOverManyPositions) {
+    for (const char* fen : kBenchPositions) {
+        Board board;
+        ASSERT_TRUE(board.setFen(fen)) << fen;
+        const Board root = board;
+        tt.clear();
+        const SearchInfo result = Search(tt).think(board, 7, {}, 0, [&](const SearchInfo& info) {
+            expectPlayablePv(root, info);
+            EXPECT_LE(std::abs(info.score), Score::MATE) << fen << " depth " << info.depth;
+        });
+        EXPECT_GT(result.depth, 0) << fen;
+    }
+}
+
+// Each distance was verified by exhaustive search
+TEST_F(SearchTest, FindsShortestMatesWithinReasonableDepth) {
+    struct Case {
+        const char* fen;
+        int moves;
+    };
+    const Case cases[] = {
+        {"7k/8/5K2/8/8/8/8/6R1 w - - 0 1", 2},
+        {"r1bq2r1/b4pk1/p1pp1p2/1p2pP2/1P2P1PB/3P4/1PPQ2P1/R3K2R w KQ - 0 1", 2},
+        {"k7/8/2K5/8/8/8/8/7R w - - 0 1", 2},
+        {"r1b3kr/ppp1Bp1p/1b6/n2P4/2p3q1/2Q2N2/P4PPP/RN2R1K1 w - - 1 1", 3},
+        {"r5rk/5p1p/5R2/4B3/8/8/7P/7K w - - 0 1", 3},
+        {"2k5/8/8/3K4/8/8/8/7R w - - 0 1", 3},
+        {"r1bqr3/ppp1B1kp/1b4p1/n2B4/3PQ1P1/2P5/P4P2/RN4K1 w - - 1 1", 4},
+        {"2k4r/1r1q2pp/QBp2p2/1p6/8/8/P4PPP/2R3K1 w - - 1 1", 4},
+        {"5k2/8/8/8/3K4/8/8/Q7 w - - 0 1", 4},
+    };
+    for (const Case& c : cases) {
+        Board board;
+        ASSERT_TRUE(board.setFen(c.fen)) << c.fen;
+        tt.clear();
+        const SearchInfo info = Search(tt).think(board, 2 * c.moves + 4);
+        EXPECT_EQ(info.score, Score::mateIn(2 * c.moves - 1)) << c.fen;
     }
 }
