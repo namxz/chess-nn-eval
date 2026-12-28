@@ -709,3 +709,30 @@ TEST_F(SearchTest, QuietMovesSearchedInVainLoseHistory) {
     EXPECT_GT(negative, 0);
     EXPECT_GT(positive, 0);
 }
+
+// -----------------------------------------------------------------------------
+// Zugzwang: in pawn endings the right to pass would change the result
+// -----------------------------------------------------------------------------
+TEST_F(SearchTest, PawnEndingsKeepTheirResultDespiteZugzwang) {
+    struct Case {
+        const char* fen;
+        int lowest, highest;  // For the side to move
+    };
+    const Case cases[] = {
+        // Black must give way and the pawn queens
+        {"4k3/8/4K3/4P3/8/8/8/8 b - - 0 1", -Score::MATE, -500},
+        {"8/4k3/8/4K3/4P3/8/8/8 b - - 0 1", -Score::MATE, -500},
+        // With White to move instead, Black keeps the opposition and draws
+        {"8/4k3/8/4K3/4P3/8/8/8 w - - 0 1", -50, 300},
+        // Trebuchet: whoever moves loses the pawn and the game
+        {"8/8/8/2Kp4/3Pk3/8/8/8 w - - 0 1", -Score::MATE, -500},
+    };
+    for (const Case& c : cases) {
+        Board board;
+        ASSERT_TRUE(board.setFen(c.fen)) << c.fen;
+        tt.clear();
+        const SearchInfo info = Search(tt).think(board, 18);
+        EXPECT_GE(info.score, c.lowest) << c.fen;
+        EXPECT_LE(info.score, c.highest) << c.fen;
+    }
+}

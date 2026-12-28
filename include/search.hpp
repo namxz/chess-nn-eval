@@ -178,6 +178,10 @@ private:
     // nullRun counts the null moves played in a row to reach this node
     int alphaBeta(Board& board, int depth, int alpha, int beta, int ply, int nullRun = 0);
 
+    // Passes the turn: true if the opponent, moving twice, still cannot stay below beta
+    bool nullMoveCutsOff(const Board& board, int depth, int beta, int reduction, int ply,
+                         int nullRun);
+
     // Searches the position after one move, 'reduction' plies shallower at first
     int searchMove(Board& child, int depth, int alpha, int beta, int ply, int reduction,
                    bool isFirst);

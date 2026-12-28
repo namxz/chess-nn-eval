@@ -416,11 +416,61 @@ void Search::rewardQuietCutoff(Colour us, Move best, const MoveList& tried, int 
 // alphaBeta() — core minimax search with alpha-beta pruning and TT
 // =============================================================================
 
+// =============================================================================
+// Pruning at shallow depth: only in zero-window nodes, out of check, away from mates
+// =============================================================================
+
 namespace {
 
 constexpr int kIirDepth = 4;
 
+// Reverse futility: this far above beta, the opponent will not catch up
+constexpr int kRfpMaxDepth = 6;
+constexpr int kRfpMargin = 80;  // Per ply left
+
+constexpr int kNullMinDepth = 3;
+constexpr int kNullBaseReduction = 3;
+constexpr int kNullDepthDivisor = 4;    // One ply more per this much depth
+constexpr int kNullEvalDivisor = 200;   // One ply more per this much above beta,
+constexpr int kNullMaxEvalReduction = 3;  // up to this
+
+// Futility: this far below alpha, a quiet move will not make up the difference
+constexpr int kFutilityMaxDepth = 4;
+constexpr int kFutilityBase = 100;
+constexpr int kFutilityMargin = 100;  // Per ply left
+
+// Late move pruning: with good ordering, the best move is among the first
+constexpr int kLmpMaxDepth = 6;
+constexpr int kLmpBase = 3;  // Plus depth squared
+
+bool isHopelessQuiet(int depth, size_t index, int staticEval, int alpha) {
+    const bool late = depth <= kLmpMaxDepth &&
+                      index >= static_cast<size_t>(kLmpBase + depth * depth);
+    const bool futile = depth <= kFutilityMaxDepth &&
+                        staticEval + kFutilityBase + kFutilityMargin * depth <= alpha;
+    return late || futile;
+}
+
+// Without pieces, having to move is often what loses (zugzwang)
+bool hasPieces(const Board& board, Colour c) {
+    return board.pieces(c) & ~(board.pieces(c, PieceType::PAWN) | board.pieces(c, PieceType::KING));
+}
+
 }  // namespace
+
+bool Search::nullMoveCutsOff(const Board& board, int depth, int beta, int reduction, int ply,
+                             int nullRun) {
+    Board nullBoard = board;
+    nullBoard.flipSideToMove();
+
+    longestNullRun_ = std::max(longestNullRun_, nullRun + 1);
+    const size_t repetitionStart = repetitionStart_;
+    repetitionStart_ = historyKeys_.size();
+    const int score = -alphaBeta(nullBoard, depth - 1 - reduction, -beta, -beta + 1, ply + 1,
+                                 nullRun + 1);
+    repetitionStart_ = repetitionStart;
+    return !aborted_ && score >= beta;
+}
 
 int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply, int nullRun) {
     ++nodes_;
@@ -459,39 +509,26 @@ int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply, int
     // less deeply now; a later visit has one
     if (ply > 0 && depth >= kIirDepth && ttEntry.bestMove.isNull()) --depth;
 
-    // -------------------------------------------------------------------------
-    // Null Move Pruning
-    // Reduction R=3: search at depth - 1 - 3 after the null move.
-    // Conditions: not in check, not at root (ply > 0), depth >= 4,
-    //             and the side to move has at least one non-pawn piece
-    //             (avoid zugzwang in pawn endgames). Never right after another
-    //             null move: two passes only repeat the position at a lower depth.
-    // -------------------------------------------------------------------------
-    constexpr int R = 3;
+    const bool pvNode = beta - alpha > 1;
+    const Colour us = board.sideToMove();
+    const bool prunable = !pvNode && !inCheck && !Score::isMateScore(alpha) &&
+                          !Score::isMateScore(beta);
+    const int staticEval = prunable ? evaluate(board) : 0;
 
-    if (!inCheck && ply > 0 && depth >= 4 && nullRun == 0) {
-        Colour us = board.sideToMove();
-        Bitboard nonPawnPieces = board.pieces(us, PieceType::KNIGHT)
-                               | board.pieces(us, PieceType::BISHOP)
-                               | board.pieces(us, PieceType::ROOK)
-                               | board.pieces(us, PieceType::QUEEN);
+    // Reverse futility pruning
+    if (prunable && depth <= kRfpMaxDepth && staticEval - kRfpMargin * depth >= beta) {
+        return staticEval - kRfpMargin * depth;
+    }
 
-        if (nonPawnPieces) {
-            Board nullBoard = board;
-            nullBoard.flipSideToMove(); // Pass the turn to opponent
-
-            longestNullRun_ = std::max(longestNullRun_, nullRun + 1);
-            const size_t repetitionStart = repetitionStart_;
-            repetitionStart_ = historyKeys_.size();
-            int nullScore = -alphaBeta(nullBoard, depth - 1 - R, -beta, -beta + 1,
-                                       ply + 1, nullRun + 1);
-            repetitionStart_ = repetitionStart;
-            if (aborted_) return 0;
-
-            if (nullScore >= beta) {
-                return beta; // Null move cutoff: position is too good, prune!
-            }
-        }
+    // Null move pruning. Never right after another null move: two passes only repeat the
+    // position at a lower depth
+    if (prunable && nullRun == 0 && depth >= kNullMinDepth && staticEval >= beta &&
+        hasPieces(board, us)) {
+        const int reduction =
+            kNullBaseReduction + depth / kNullDepthDivisor +
+            std::min((staticEval - beta) / kNullEvalDivisor, kNullMaxEvalReduction);
+        if (nullMoveCutsOff(board, depth, beta, reduction, ply, nullRun)) return beta;
+        if (aborted_) return 0;
     }
 
     MoveList moves;
@@ -514,13 +551,20 @@ int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply, int
     Move bestMove = moves[0];
     TTFlag flag = TTFlag::UPPERBOUND;
 
-    const bool pvNode = beta - alpha > 1;
-    const Colour us = board.sideToMove();
     MoveList quietsTried;
 
     for (size_t i = 0; i < moves.size(); ++i) {
         Board copy = board;
         copy.makeMove(moves[i]);
+
+        // Only once a move that avoids mate has been searched, so that no node returns
+        // -INF or a mate that the skipped moves would have escaped. Checks are kept
+        const bool isQuiet = !moves[i].isCapture() && !moves[i].isPromotion();
+        if (prunable && bestScore > -Score::MATE_BOUND && isQuiet &&
+            isHopelessQuiet(depth, i, staticEval, alpha) &&
+            !isInCheck(copy, copy.sideToMove())) {
+            continue;
+        }
         historyKeys_.push_back(hash);
 
         // Evasions are never reduced
@@ -546,12 +590,12 @@ int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply, int
         if (alpha >= beta) {
             flag = TTFlag::LOWERBOUND;
             // Update killer and history tables for quiet moves
-            if (!moves[i].isCapture() && !moves[i].isPromotion()) {
+            if (isQuiet) {
                 rewardQuietCutoff(us, moves[i], quietsTried, depth, ply);
             }
             break;
         }
-        if (!moves[i].isCapture() && !moves[i].isPromotion()) quietsTried.push_back(moves[i]);
+        if (isQuiet) quietsTried.push_back(moves[i]);
     }
 
     // Failing low, no move proved best: keep the one that was, for the re-search
