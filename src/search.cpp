@@ -1029,10 +1029,9 @@ SearchInfo Search::think(Board& board, const SearchLimits& limits,
                                   previousScore - score);
         if (softMs > 0 && elapsedMs() >= softMs) break;
 
-        // If a forced mate is found, we don't need to search deeper
-        if (Score::isMateScore(score) && score > 0) {
-            break;
-        }
+        // A mate ends the search, but pruning may have hidden a shorter one: only once the
+        // depth is well past its length
+        if (Score::isMateScore(score) && score > 0 && depth >= Score::MATE - score + 4) break;
     }
 
     info.nodes = nodes_;  // Includes an abandoned depth
