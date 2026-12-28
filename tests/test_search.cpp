@@ -684,6 +684,88 @@ TEST_F(SearchTest, PvAndScoreStaySoundOverManyPositions) {
     }
 }
 
+// Both sides are played by the search, which has to mate before the fifty-move rule
+TEST_F(SearchTest, MatesABareKingWithMinorPieces) {
+    for (const char* fen : {"8/8/8/3k4/8/8/8/2B1KB2 w - - 0 1", "8/8/8/3k4/8/8/8/1NB1K3 w - - 0 1",
+                            "4k1n1/5b2/8/8/3K4/8/8/8 b - - 0 1"}) {
+        Board board;
+        ASSERT_TRUE(board.setFen(fen)) << fen;
+        tt.clear();
+        Search search(tt);
+        std::vector<Key> played;
+        MoveList moves;
+        generateLegalMoves(board, moves);
+        while (!moves.empty() && board.halfmoveClock() < 100) {
+            played.push_back(board.key());
+            const SearchInfo info = search.think(board, SearchLimits{64, 0, 0, 30'000}, played);
+            ASSERT_FALSE(info.bestMove.isNull()) << fen;
+            board.makeMove(info.bestMove);
+            moves.clear();
+            generateLegalMoves(board, moves);
+        }
+        EXPECT_TRUE(moves.empty() && isInCheck(board, board.sideToMove()))
+            << fen << " drawn after " << board.halfmoveClock() << " plies";
+    }
+}
+
+// However far behind, a bare king that takes the last piece has drawn. In a zero window
+// around that score, a capture skipped as hopeless would show as a fail low
+TEST_F(SearchTest, ABareKingSeesThatTakingTheLastPieceDraws) {
+    for (const char* fen : {"8/8/8/8/4R3/3k4/8/7K b - - 0 1", "8/8/8/8/4Q3/8/3k4/7K b - - 0 1",
+                            "7k/8/3K4/4r3/8/8/8/8 w - - 0 1"}) {
+        Board board;
+        ASSERT_TRUE(board.setFen(fen));
+        MoveList captures;
+        generateCaptures(board, captures);
+        tt.clear();
+        EXPECT_EQ(Search(tt).quiescence(board, -1, 0) >= 0, !captures.empty()) << fen;
+    }
+}
+
+// Taking the last piece is worth far more than the piece, as the endgame is then won
+TEST_F(SearchTest, SeesThatTakingTheLastPieceWins) {
+    Board board;
+    ASSERT_TRUE(board.setFen("r7/7k/8/8/8/8/8/Q6K w - - 0 1"));
+    EXPECT_GT(Search(tt).quiescence(board, 1500, 1501), 1500);
+}
+
+TEST_F(SearchTest, NeverLeavesTheLastPieceToABareKing) {
+    int searched = 0;
+    for (int rook = 0; rook < 64; rook += 3) {
+        for (int king = 0; king < 64; ++king) {
+            constexpr int kOwnKing = static_cast<int>(Square::SQ_E1);
+            if (rook == king || rook == kOwnKing || king == kOwnKing) continue;
+            Board placed;
+            ASSERT_TRUE(placed.setFen("4k3/8/8/8/8/8/8/4K3 w - - 0 1"));
+            placed.removePiece(Square::SQ_E8);
+            placed.putPiece(Piece::W_ROOK, static_cast<Square>(rook));
+            placed.putPiece(Piece::B_KING, static_cast<Square>(king));
+            Board board;
+            if (!board.setFen(placed.toFen())) continue;  // Kings side by side
+            if (isInCheck(board, Colour::BLACK)) continue;  // White to move: not legal
+            if (isSquareAttacked(board, static_cast<Square>(rook), Colour::BLACK)) continue;
+
+            tt.clear();
+            const SearchInfo info = Search(tt).think(board, 1);
+            board.makeMove(info.bestMove);
+            MoveList captures;
+            generateCaptures(board, captures);
+            EXPECT_TRUE(captures.empty()) << board.toFen();
+            ++searched;
+        }
+    }
+    EXPECT_GT(searched, 500);
+}
+
+TEST_F(SearchTest, PromotesToAQueenAgainstABareKing) {
+    for (const char* fen : {"8/P6k/8/8/8/8/1K6/2B5 w - - 0 1", "7k/P7/8/8/8/8/1K6/2B5 w - - 0 1"}) {
+        Board board;
+        ASSERT_TRUE(board.setFen(fen)) << fen;
+        tt.clear();
+        EXPECT_EQ(Search(tt).think(board, 6).bestMove.flag(), MoveFlag::PROMOTION_QUEEN) << fen;
+    }
+}
+
 // Each distance was verified by exhaustive search
 TEST_F(SearchTest, FindsShortestMatesWithinReasonableDepth) {
     struct Case {

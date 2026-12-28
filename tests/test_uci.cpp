@@ -298,7 +298,7 @@ TEST(UCITest, EvalFileLoadsAndKeepsTheOldNetworkOnFailure) {
               std::string::npos);
 
     // Classical evaluation, side to move's view: White is a queen up
-    run("position fen 4k3/8/8/8/8/8/8/3QK3 b - - 0 1");
+    run("position fen 4k3/7p/8/8/8/8/8/3QK3 b - - 0 1");
     const std::string classical = run("eval");
     EXPECT_EQ(classical.rfind("eval -", 0), 0u) << classical;
     EXPECT_NE(run("setoption name EvalFile value no_such_file.bin").find("info string "),
