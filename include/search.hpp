@@ -229,7 +229,7 @@ private:
     int scoreMove(const Board& board, const Move& m, const Move& ttMove, int ply,
                   const Continuations& continuations) const;
 
-    // Material + piece-square table or neural evaluation (side-to-move POV)
+    // Neural or hand-made evaluation (side-to-move POV)
     int evaluate(const Board& board);
 
     // The same, taken from the cached entry where it has it

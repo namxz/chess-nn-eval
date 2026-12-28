@@ -31,7 +31,7 @@ chess-nn-eval/
 │   ├── movegen.cpp     — legal move generation
 │   ├── search.cpp      — iterative deepening alpha-beta search
 │   ├── see.cpp         — static exchange evaluation
-│   ├── evaluate.cpp    — classical eval (material + piece-square tables)
+│   ├── evaluate.cpp    — hand-made eval, weights fitted on data (see tools/)
 │   ├── engine_session.cpp — I/O-free engine API (game state + search)
 │   ├── uci.cpp         — UCI protocol loop
 │   └── nn/
