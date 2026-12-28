@@ -73,6 +73,7 @@ struct SearchLimits {
     long long softMs{0};  // No new depth starts after this
     long long hardMs{0};  // The running depth is abandoned after this
     long long nodes{0};   // As hardMs, but counted in nodes, so it is reproducible
+    long long softNodes{0};  // As softMs, likewise in nodes
 
     // Flags another thread may set; owned and reset by the caller, so that one set before
     // the search starts is not lost. 'stop' ends the search once depth 1 has given a move.

@@ -85,12 +85,14 @@ target_link_libraries(chess_native PUBLIC chess_core Threads::Threads)
 add_executable(chess_nn_eval src/main.cpp)
 target_link_libraries(chess_nn_eval PRIVATE chess_native)
 
-# Data tool for tools/tune_eval.py, not part of the engine
-option(BUILD_TUNING "Build the evaluation tuning tool" OFF)
+# Data tools, not part of the engine: features for tools/tune_eval.py, and self-play
+option(BUILD_TOOLS "Build the tuning and training data tools" OFF)
 
-if (BUILD_TUNING)
+if (BUILD_TOOLS)
     add_executable(eval_features tools/eval_features.cpp)
     target_link_libraries(eval_features PRIVATE chess_core)
+    add_executable(datagen tools/datagen.cpp tools/datagen_main.cpp)
+    target_link_libraries(datagen PRIVATE chess_native)
 endif()
 
 # Unit tests — pulled in automatically via FetchContent
@@ -121,8 +123,11 @@ if (BUILD_TESTS)
         tests/test_bench.cpp
         tests/test_engine_session.cpp
         tests/test_engine_api.cpp
+        tests/test_datagen.cpp
         src/engine_api.cpp
+        tools/datagen.cpp
     )
+    target_include_directories(chess_tests PRIVATE tools)
 
     target_link_libraries(chess_tests PRIVATE
         chess_native
