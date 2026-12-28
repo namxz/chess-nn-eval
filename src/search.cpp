@@ -745,14 +745,21 @@ int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply, int
         // Only once a move that avoids mate has been searched, so that no node returns
         // -INF or a mate that the skipped moves would have escaped. Checks are kept
         const bool isQuiet = !moves[i].isCapture() && !moves[i].isPromotion();
+        const bool mayPrune = prunable && bestScore > -Score::MATE_BOUND;
+        const auto givesCheck = [&] {
+            if (!checks) checks.emplace(board);
+            return checks->givesCheck(moves[i]);
+        };
+        const bool hopeless =
+            mayPrune && isPrunableMove(board, moves[i], depth, i, staticEval, alpha, improving);
+        if (hopeless && !givesCheck()) continue;
+
         // The first move is neither pruned nor reduced
         const int history = isQuiet && i > 0 ? quietHistory(board, moves[i], continuations) : 0;
         const bool isKiller = moves[i] == killers_[ply][0] || moves[i] == killers_[ply][1];
-        if (prunable && bestScore > -Score::MATE_BOUND &&
-            (isPrunableMove(board, moves[i], depth, i, staticEval, alpha, improving) ||
-             (isQuiet && !isKiller && isBadHistory(depth, history)))) {
-            if (!checks) checks.emplace(board);
-            if (!checks->givesCheck(moves[i])) continue;
+        if (mayPrune && !hopeless && isQuiet && !isKiller && isBadHistory(depth, history) &&
+            !givesCheck()) {
+            continue;
         }
         Board copy = board;
         copy.makeMove(moves[i]);
