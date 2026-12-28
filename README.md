@@ -85,6 +85,14 @@ cmake --build build --parallel
 ./build/chess_nn_eval
 ```
 
+### Benchmark
+
+```bash
+./build/chess_nn_eval bench [depth]
+```
+
+Searches a fixed set of positions with the classical evaluation, then exits. The last line is `<nodes> nodes <nps> nps`; the node count depends only on the search, the evaluation and the depth, so a change in it means the engine plays differently. Without a valid depth it uses the default, 8. `bench [depth]` also works as a command inside a UCI session.
+
 ### Running tests
 
 ```bash

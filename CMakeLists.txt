@@ -64,10 +64,11 @@ if (EMSCRIPTEN)
     return()
 endif()
 
-# Native library — adds the UCI adapter and weights file loading
+# Native library — adds the UCI adapter, benchmark and weights file loading
 # Tests link against this instead of the executable
 add_library(chess_native STATIC
     src/uci.cpp
+    src/bench.cpp
     src/nn/network_file.cpp
 )
 target_link_libraries(chess_native PUBLIC chess_core)
@@ -99,6 +100,7 @@ if (BUILD_TESTS)
         tests/test_search.cpp
         tests/test_nn.cpp
         tests/test_uci.cpp
+        tests/test_bench.cpp
         tests/test_engine_session.cpp
         tests/test_engine_api.cpp
         src/engine_api.cpp
