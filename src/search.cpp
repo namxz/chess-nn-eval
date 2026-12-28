@@ -255,28 +255,60 @@ PieceType capturedType(const Board& board, const Move& m) {
     return typeOf(board.pieceAt(m.to()));
 }
 
-// MVV-LVA priority, counting a promotion as winning the new piece; quiet moves get 0
-int tacticalScore(const Board& board, const Move& m) {
-    int gain = 0;
-    PieceType victim = capturedType(board, m);
-    if (victim != PieceType::NONE) gain += kMvvLvaVictim[static_cast<int>(victim)];
-    if (m.isPromotion()) gain += kMvvLvaVictim[static_cast<int>(m.promotionPieceType())];
-    if (gain == 0) return 0;
-    return gain - kMvvLvaAttacker[static_cast<int>(typeOf(board.pieceAt(m.from())))];
-}
+}  // namespace
+
+namespace {
+
+// Victim classes are 100 apart in the MVV-LVA table. Scaled up, history (and the
+// attacker after it) orders captures within one class without crossing into another
+constexpr int kVictimScale = 100;
+constexpr int kCaptureHistoryDivisor = 4;  // +-4096, under half of a class
 
 }  // namespace
 
-int Search::scoreMove(const Board& board, const Move& m,
-                      const Move& ttMove, int ply) const {
+int Search::captureScore(const Board& board, Move m) const {
+    const PieceType victim = capturedType(board, m);
+    int gain = 0;
+    int attacker = 0;
+    const Piece piece = board.pieceAt(m.from());
+    if (victim != PieceType::NONE) gain += kMvvLvaVictim[static_cast<int>(victim)];
+    if (m.isPromotion()) gain += kMvvLvaVictim[static_cast<int>(m.promotionPieceType())];
+    if (gain > 0) attacker = kMvvLvaAttacker[static_cast<int>(typeOf(piece))];
+    const int history = victim != PieceType::NONE
+                            ? histories_.capture(piece, m.to(), victim) / kCaptureHistoryDivisor
+                            : 0;
+    return gain * kVictimScale + history - attacker * kVictimScale;
+}
+
+Search::Continuations Search::continuationsAt(int ply) {
+    Continuations tables{};
+    for (int back = 1; back <= 2; ++back) {
+        if (ply < back || stack_[ply - back].piece == Piece::NONE) continue;
+        const PlyState& earlier = stack_[ply - back];
+        tables[back - 1] = &histories_.after(earlier.piece, earlier.move.to());
+    }
+    return tables;
+}
+
+int Search::quietHistory(const Board& board, Move m, const Continuations& continuations) const {
+    const auto piece = static_cast<size_t>(board.pieceAt(m.from()));
+    int score = historyScore(board.sideToMove(), m.from(), m.to());
+    for (const PieceToHistory* table : continuations) {
+        if (table) score += (*table)[piece][static_cast<size_t>(m.to())];
+    }
+    return score;
+}
+
+int Search::scoreMove(const Board& board, const Move& m, const Move& ttMove, int ply,
+                      const Continuations& continuations) const {
     // 1. TT move — always search first
     if (m == ttMove) return 10'000'000;
 
-    // 2. Captures and promotions — by MVV-LVA (Most Valuable Victim, Least Valuable Attacker),
+    // 2. Captures and promotions — by victim, then capture history and attacker,
     // unless the exchange loses material: those come last
     if (m.isCapture() || m.isPromotion()) {
         const int base = see(board, m, 0) ? kCaptureScore : kLosingCaptureScore;
-        return base + tacticalScore(board, m);
+        return base + captureScore(board, m);
     }
 
     // 3. Killer moves — quiet moves that caused cutoffs at this ply
@@ -285,9 +317,8 @@ int Search::scoreMove(const Board& board, const Move& m,
         if (m == killers_[ply][1]) return 800'000;
     }
 
-    // 4. History heuristic — accumulated score for this from→to pair
-    int colour = (board.sideToMove() == Colour::WHITE) ? 0 : 1;
-    return history_[colour][static_cast<int>(m.from())][static_cast<int>(m.to())];
+    // 4. History heuristics — accumulated scores of the move itself and after earlier ones
+    return quietHistory(board, m, continuations);
 }
 
 // =============================================================================
@@ -357,7 +388,9 @@ int Search::quiesce(Board& board, int alpha, int beta, int ply, int pliesLeft) {
     bool deltaPruning = !inCheck && !(nn_ && nn_->isLoaded());
 
     orderMoves(moves, [&](const Move& m) {
-        return m == ttEntry.bestMove ? kCaptureScore * 2 : tacticalScore(board, m);
+        if (m == ttEntry.bestMove) return 2 * kCaptureScore;
+        if (m.isCapture() || m.isPromotion()) return captureScore(board, m);
+        return 0;  // A quiet evasion
     });
     for (const Move& m : moves) {
         if (!inCheck && !see(board, m, 0)) continue;  // Losing captures are not tried
@@ -428,7 +461,7 @@ constexpr int kLmrMinDepth = 3;
 constexpr size_t kLmrMinMove = 3;  // The first moves are searched in full
 constexpr double kLmrBase = 0.75;
 constexpr double kLmrDivisor = 2.25;
-constexpr int kLmrHistoryDivisor = Search::kMaxHistory / 2;  // History shifts it by up to 2
+constexpr int kLmrHistoryDivisor = Search::kMaxHistory;  // Three tables: up to 3 plies
 
 // Reduction by depth and move number: the deeper and later, the less it is worth
 const auto kReductions = [] {
@@ -445,33 +478,65 @@ const auto kReductions = [] {
 
 }  // namespace
 
-int Search::lateMoveReduction(Colour us, Move m, size_t index, int depth, int ply,
-                              bool pvNode) const {
+int Search::lateMoveReduction(Move m, size_t index, int depth, int ply, bool pvNode,
+                              int history) const {
     if (depth < kLmrMinDepth || index < kLmrMinMove || m.isCapture() || m.isPromotion()) return 0;
 
     int reduction = kReductions[static_cast<size_t>(std::min(depth, 63))]
                                [std::min(index + 1, size_t{63})];
     if (pvNode) --reduction;
     if (m == killers_[ply][0] || m == killers_[ply][1]) --reduction;
-    reduction -= historyScore(us, m.from(), m.to()) / kLmrHistoryDivisor;
+    reduction -= history / kLmrHistoryDivisor;
 
     // The reduced search keeps at least one ply: never straight into quiescence
     return std::clamp(reduction, 0, depth - 2);
 }
 
-void Search::rewardQuietCutoff(Colour us, Move best, const MoveList& tried, int depth, int ply) {
-    // Shift killers: new killer -> slot 0, old 0 -> slot 1
-    killers_[ply][1] = killers_[ply][0];
-    killers_[ply][0] = best;
+namespace {
 
-    const int bonus = depth * depth;  // Reward deeper cutoffs more
-    auto update = [&](Move m, int change) {
+// Grows with the depth of the cut-off, fast enough for a few of them to count
+int historyBonus(int depth) {
+    constexpr int kBonusSquare = 16;
+    constexpr int kBonusLinear = 32;
+    constexpr int kBonusMax = 2000;
+    return std::min(kBonusSquare * depth * depth + kBonusLinear * depth, kBonusMax);
+}
+
+}  // namespace
+
+void Search::rewardCutoff(const Board& board, Move best, const MoveList& quietsTried,
+                          const MoveList& capturesTried, int depth, int ply) {
+    const int bonus = historyBonus(depth);
+    const Colour us = board.sideToMove();
+    const Continuations continuations = continuationsAt(ply);
+
+    auto updateQuiet = [&](Move m, int change) {
         int& entry = history_[static_cast<int>(us)][static_cast<int>(m.from())]
                              [static_cast<int>(m.to())];
         entry = updatedHistory(entry, change);
+        const auto piece = static_cast<size_t>(board.pieceAt(m.from()));
+        for (PieceToHistory* table : continuations) {
+            if (table) addBonus((*table)[piece][static_cast<size_t>(m.to())], change);
+        }
     };
-    update(best, bonus);
-    for (const Move& m : tried) update(m, -bonus);
+    auto updateCapture = [&](Move m, int change) {
+        const PieceType victim = capturedType(board, m);
+        if (victim != PieceType::NONE) {
+            addBonus(histories_.capture(board.pieceAt(m.from()), m.to(), victim), change);
+        }
+    };
+
+    if (best.isCapture() || best.isPromotion()) {
+        updateCapture(best, bonus);
+    } else {
+        // Shift killers: new killer -> slot 0, old 0 -> slot 1
+        killers_[ply][1] = killers_[ply][0];
+        killers_[ply][0] = best;
+        updateQuiet(best, bonus);
+        for (const Move& m : quietsTried) updateQuiet(m, -bonus);
+    }
+    // Whatever cut off, the captures tried before it did not
+    for (const Move& m : capturesTried) updateCapture(m, -bonus);
 }
 
 // =============================================================================
@@ -523,6 +588,14 @@ bool isPrunableMove(const Board& board, Move m, int depth, size_t index, int sta
     return depth <= kSeeMaxDepth && !see(board, m, -margin * depth);
 }
 
+// A quiet move that has mostly failed here before is not worth a shallow search
+constexpr int kHistoryPruneMaxDepth = 3;
+constexpr int kHistoryPruneMargin = 2000;  // Per ply left
+
+bool isBadHistory(int depth, int history) {
+    return depth <= kHistoryPruneMaxDepth && history < -kHistoryPruneMargin * depth;
+}
+
 // Without pieces, having to move is often what loses (zugzwang)
 bool hasPieces(const Board& board, Colour c) {
     return board.pieces(c) & ~(board.pieces(c, PieceType::PAWN) | board.pieces(c, PieceType::KING));
@@ -535,6 +608,7 @@ bool Search::nullMoveCutsOff(const Board& board, int depth, int beta, int reduct
     Board nullBoard = board;
     nullBoard.flipSideToMove();
 
+    stack_[ply] = {};  // A pass is no move to follow up on
     longestNullRun_ = std::max(longestNullRun_, nullRun + 1);
     const size_t repetitionStart = repetitionStart_;
     repetitionStart_ = historyKeys_.size();
@@ -609,7 +683,9 @@ int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply, int
 
     // Move ordering: the cached move first
     Move ttMove = ttEntry.bestMove;
-    orderMoves(moves, [&](const Move& m) { return scoreMove(board, m, ttMove, ply); });
+    const Continuations continuations = continuationsAt(ply);
+    orderMoves(moves,
+               [&](const Move& m) { return scoreMove(board, m, ttMove, ply, continuations); });
 
     if (moves.empty()) return inCheck ? Score::matedIn(ply) : 0;  // Mate or stalemate
 
@@ -618,6 +694,7 @@ int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply, int
     TTFlag flag = TTFlag::UPPERBOUND;
 
     MoveList quietsTried;
+    MoveList capturesTried;
 
     for (size_t i = 0; i < moves.size(); ++i) {
         Board copy = board;
@@ -627,16 +704,20 @@ int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply, int
         // Only once a move that avoids mate has been searched, so that no node returns
         // -INF or a mate that the skipped moves would have escaped. Checks are kept
         const bool isQuiet = !moves[i].isCapture() && !moves[i].isPromotion();
+        const int history = isQuiet ? quietHistory(board, moves[i], continuations) : 0;
+        const bool isKiller = moves[i] == killers_[ply][0] || moves[i] == killers_[ply][1];
         if (prunable && bestScore > -Score::MATE_BOUND &&
-            isPrunableMove(board, moves[i], depth, i, staticEval, alpha) &&
+            (isPrunableMove(board, moves[i], depth, i, staticEval, alpha) ||
+             (isQuiet && !isKiller && isBadHistory(depth, history))) &&
             !isInCheck(copy, copy.sideToMove())) {
             continue;
         }
         historyKeys_.push_back(hash);
+        stack_[ply] = {moves[i], board.pieceAt(moves[i].from())};
 
         // Evasions are never reduced
         const int reduction =
-            inCheck ? 0 : lateMoveReduction(us, moves[i], i, depth, ply, pvNode);
+            inCheck ? 0 : lateMoveReduction(moves[i], i, depth, ply, pvNode, history);
 
         int score = searchMove(copy, depth, alpha, beta, ply, reduction, i == 0);
         historyKeys_.pop_back();
@@ -656,13 +737,10 @@ int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply, int
 
         if (alpha >= beta) {
             flag = TTFlag::LOWERBOUND;
-            // Update killer and history tables for quiet moves
-            if (isQuiet) {
-                rewardQuietCutoff(us, moves[i], quietsTried, depth, ply);
-            }
+            rewardCutoff(board, moves[i], quietsTried, capturesTried, depth, ply);
             break;
         }
-        if (isQuiet) quietsTried.push_back(moves[i]);
+        (isQuiet ? quietsTried : capturesTried).push_back(moves[i]);
     }
 
     // Failing low, no move proved best: keep the one that was, for the re-search
@@ -687,6 +765,7 @@ void Search::clear() {
             for (int& score : byTo) score = 0;
         }
     }
+    histories_.clear();
 }
 
 // =============================================================================
@@ -787,6 +866,7 @@ SearchInfo Search::think(Board& board, const SearchLimits& limits,
             for (int& score : byTo) score >>= 1;  // Floor: a sum of either sign halves
         }
     }
+    histories_.age();
     for (auto& plyKillers : killers_) {
         for (Move& m : plyKillers) m = Move{};
     }

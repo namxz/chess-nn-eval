@@ -859,3 +859,82 @@ TEST_F(SearchTest, QuiescenceReusesTheCachedEvaluation) {
     }
     EXPECT_EQ(Search(tt).think(board, 1).score, 500);
 }
+
+// -----------------------------------------------------------------------------
+// Continuation and capture history
+// -----------------------------------------------------------------------------
+namespace {
+
+struct HistoryTotals {
+    long long continuation{0};  // Sum of magnitudes
+    long long capture{0};
+    int largest{0};
+};
+
+HistoryTotals totals(const MoveHistories& histories) {
+    HistoryTotals result;
+    auto count = [&](int entry, long long& sum) {
+        sum += std::abs(entry);
+        result.largest = std::max(result.largest, std::abs(entry));
+    };
+    for (int earlier = 0; earlier < 12; ++earlier) {
+        for (int at = 0; at < 64; ++at) {
+            const auto& table =
+                histories.after(static_cast<Piece>(earlier), static_cast<Square>(at));
+            for (const auto& byPiece : table) {
+                for (int entry : byPiece) count(entry, result.continuation);
+            }
+        }
+    }
+    for (int piece = 0; piece < 12; ++piece) {
+        for (int to = 0; to < 64; ++to) {
+            for (int victim = 0; victim < 6; ++victim) {
+                count(histories.capture(static_cast<Piece>(piece), static_cast<Square>(to),
+                                        static_cast<PieceType>(victim)),
+                      result.capture);
+            }
+        }
+    }
+    return result;
+}
+
+}  // namespace
+
+TEST_F(SearchTest, ShortHistoryEntriesStayWithinTheirBound) {
+    MoveHistories histories;
+    int16_t& follow = histories.after(Piece::W_KNIGHT, Square::SQ_F3)[7][20];
+    int16_t& capture = histories.capture(Piece::B_QUEEN, Square::SQ_D4, PieceType::ROOK);
+    for (int sign : {1, -1}) {
+        for (int i = 0; i < 5000; ++i) {
+            const int bonus = sign * (i % 7 == 0 ? 1'000'000 : 900);
+            addBonus(follow, bonus);
+            addBonus(capture, bonus);
+            ASSERT_LE(std::abs(follow), kMaxHistory) << i;
+            ASSERT_LE(std::abs(capture), kMaxHistory) << i;
+        }
+        EXPECT_GT(sign * follow, kMaxHistory / 2);
+        EXPECT_GT(sign * capture, kMaxHistory / 2);
+    }
+}
+
+TEST_F(SearchTest, SearchFillsFadesAndClearsTheMoveHistories) {
+    Board board;
+    ASSERT_TRUE(board.setFen(kKiwipete));
+    Search search(tt);
+    search.think(board, 9);
+    const HistoryTotals filled = totals(search.histories());
+    EXPECT_GT(filled.continuation, 0);
+    EXPECT_GT(filled.capture, 0);
+    EXPECT_LE(filled.largest, Search::kMaxHistory);
+
+    search.think(board, 0);  // Only the preparation runs
+    const HistoryTotals faded = totals(search.histories());
+    EXPECT_LT(faded.continuation, filled.continuation);
+    EXPECT_LT(faded.capture, filled.capture);
+    EXPECT_GT(faded.continuation, 0);
+
+    search.clear();
+    const HistoryTotals cleared = totals(search.histories());
+    EXPECT_EQ(cleared.continuation, 0);
+    EXPECT_EQ(cleared.capture, 0);
+}

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdlib>
@@ -8,6 +9,7 @@
 #include <vector>
 
 #include "board.hpp"
+#include "history.hpp"
 #include "move.hpp"
 #include "movegen.hpp"
 #include "network.hpp"
@@ -106,15 +108,12 @@ public:
         return history_[static_cast<int>(c)][static_cast<int>(from)][static_cast<int>(to)];
     }
     Move killerMove(int ply, int slot) const { return killers_[ply][slot]; }
+    const MoveHistories& histories() const { return histories_; }
     int longestNullRun() const { return longestNullRun_; }  // Null moves in a row, last search
 
-    // History "gravity": the closer an entry is to the limit, the less it moves, so it
-    // never leaves +-kMaxHistory and cannot outrank killers or captures
-    static constexpr int kMaxHistory = 16'384;
-    static int updatedHistory(int entry, int bonus) {
-        bonus = std::clamp(bonus, -kMaxHistory, kMaxHistory);
-        return entry + bonus - entry * std::abs(bonus) / kMaxHistory;
-    }
+    // Bounded as every history is (see history.hpp), so none outranks killers or captures
+    static constexpr int kMaxHistory = ::kMaxHistory;
+    static int updatedHistory(int entry, int bonus) { return gravityUpdate(entry, bonus); }
 
 private:
     TranspositionTable& tt_;
@@ -160,14 +159,38 @@ private:
     // quiet moves that were tried before the one that cut
     int history_[2][64][64]{};
 
-    // Credits the quiet move that cut off and debits those searched in vain before it
-    void rewardQuietCutoff(Colour us, Move best, const MoveList& tried, int depth, int ply);
+    // Continuation history of pairs of moves, and capture history
+    MoveHistories histories_{};
+
+    // What led from each ply of the line to the next; no piece after a null move
+    struct PlyState {
+        Move move{};
+        Piece piece{Piece::NONE};
+    };
+    PlyState stack_[kMaxPly]{};
+
+    // The continuation tables of the moves one and two plies above a node; null where
+    // there is none
+    using Continuations = std::array<PieceToHistory*, 2>;
+    Continuations continuationsAt(int ply);
+
+    // Everything known about a quiet move from earlier cut-offs
+    int quietHistory(const Board& board, Move m, const Continuations& continuations) const;
+
+    // Ordering score of a capture or promotion: victim first, then capture history
+    int captureScore(const Board& board, Move m) const;
+
+    // Credits the move that cut off and debits those searched in vain before it
+    void rewardCutoff(const Board& board, Move best, const MoveList& quietsTried,
+                      const MoveList& capturesTried, int depth, int ply);
 
     // Plies to take off a late quiet move; 'index' counts the moves before it
-    int lateMoveReduction(Colour us, Move m, size_t index, int depth, int ply, bool pvNode) const;
+    int lateMoveReduction(Move m, size_t index, int depth, int ply, bool pvNode,
+                          int history) const;
 
     // Scores a move for ordering (higher = search first)
-    int scoreMove(const Board& board, const Move& m, const Move& ttMove, int ply) const;
+    int scoreMove(const Board& board, const Move& m, const Move& ttMove, int ply,
+                  const Continuations& continuations) const;
 
     // Material + piece-square table or neural evaluation (side-to-move POV)
     int evaluate(const Board& board);
