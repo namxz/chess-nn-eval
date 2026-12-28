@@ -1,5 +1,10 @@
 #include <gtest/gtest.h>
 
+#include <chrono>
+#include <string>
+#include <thread>
+#include <type_traits>
+
 #include "board.hpp"
 #include "movegen.hpp"
 #include "search.hpp"
@@ -250,4 +255,195 @@ TEST_F(SearchTest, PvFallsBackToBestMoveAfterRootCacheHit) {
         expectPlayablePv(root, info);
     });
     expectPlayablePv(root, again);
+}
+
+// -----------------------------------------------------------------------------
+// Time limits
+// The clock is checked by node count, so an overslept callback makes the next depth
+// run out of time whatever the speed of the machine.
+// -----------------------------------------------------------------------------
+namespace {
+
+constexpr const char* kKiwipete =
+    "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1";
+
+}  // namespace
+
+TEST_F(SearchTest, HardLimitAbandonsTheRunningDepth) {
+    Board board;
+    ASSERT_TRUE(board.setFen(kKiwipete));
+    const std::string before = board.toFen();
+
+    int reports = 0;
+    SearchInfo last;
+    Search search(tt);
+    SearchInfo info = search.think(board, SearchLimits{5, 0, 200}, {}, [&](const SearchInfo& r) {
+        ++reports;
+        last = r;
+        if (r.depth == 2) std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    });
+
+    EXPECT_EQ(reports, 2);
+    EXPECT_EQ(info.depth, 2);
+    EXPECT_EQ(info.bestMove, last.bestMove);
+    EXPECT_EQ(info.score, last.score);
+    EXPECT_EQ(info.pv, last.pv);
+    EXPECT_GT(info.nodes, last.nodes);  // The abandoned work is still counted
+    EXPECT_LE(info.nodes - last.nodes, 2048);
+    EXPECT_EQ(board.toFen(), before);
+
+    TTEntry entry;  // The abandoned root left the cache alone
+    ASSERT_TRUE(tt.probe(Zobrist::computeHash(board), entry));
+    EXPECT_EQ(entry.depth, 2);
+}
+
+TEST_F(SearchTest, FirstDepthIgnoresTheHardLimit) {
+    // Depth 1 here takes far more than 1 ms
+    Board board;
+    ASSERT_TRUE(board.setFen(kKiwipete));
+    Board copy = board;
+    SearchInfo untimed = Search(tt).think(copy, 1);
+    ASSERT_GT(untimed.nodes, 4096);
+
+    tt.clear();
+    SearchInfo info = Search(tt).think(board, SearchLimits{1, 0, 1});
+    EXPECT_EQ(info.depth, 1);
+    EXPECT_EQ(info.nodes, untimed.nodes);
+}
+
+TEST_F(SearchTest, SingleTimeBudgetGivesSoftAndHardLimits) {
+    SearchLimits limits = SearchLimits::timeLimited(6, 1000);
+    EXPECT_EQ(limits.softMs, 500);
+    EXPECT_EQ(limits.hardMs, 1000);
+    EXPECT_EQ(SearchLimits::timeLimited(6, 1).softMs, 1);  // 0 would mean no limit
+    EXPECT_EQ(SearchLimits::timeLimited(6, -5).hardMs, 0);
+}
+
+// -----------------------------------------------------------------------------
+// Mate distances survive a transposition
+// Black's only move leads to a position where White mates in one.
+// -----------------------------------------------------------------------------
+TEST_F(SearchTest, CachedMateDistanceIsRelativeToTheNode) {
+    Board root;
+    ASSERT_TRUE(root.setFen("7k/R7/8/8/8/8/8/1R5K b - - 0 1"));
+    Board child = root;
+    child.makeMove(Move(Square::SQ_H8, Square::SQ_G8));
+
+    // Stored one ply down, read at the root
+    Search search(tt);
+    Board board = root;
+    ASSERT_EQ(search.think(board, 4).score, Score::matedIn(2));
+    board = child;
+    EXPECT_EQ(search.think(board, 2).score, Score::mateIn(1));
+
+    // Stored at the root, read one ply down
+    tt.clear();
+    Search fresh(tt);
+    board = child;
+    ASSERT_EQ(fresh.think(board, 3).score, Score::mateIn(1));
+    board = root;
+    EXPECT_EQ(fresh.think(board, 2).score, Score::matedIn(2));
+}
+
+// -----------------------------------------------------------------------------
+// Move ordering statistics
+// -----------------------------------------------------------------------------
+TEST_F(SearchTest, HistoryStaysBelowKillerScores) {
+    int entry = 0;
+    for (int i = 0; i < 100'000; ++i) entry = Search::updatedHistory(entry, 400);
+    EXPECT_LE(entry, Search::kMaxHistory);
+    EXPECT_GT(entry, Search::kMaxHistory / 2);
+    EXPECT_LE(Search::updatedHistory(0, 1'000'000), Search::kMaxHistory);
+    EXPECT_LT(Search::kMaxHistory, 800'000);  // The second killer's score
+}
+
+TEST_F(SearchTest, NewSearchFadesHistoryAndClearsKillers) {
+    Board board;
+    Search search(tt);
+    search.think(board, 5);
+
+    auto sumHistory = [&] {
+        long long sum = 0;
+        for (Colour c : {Colour::WHITE, Colour::BLACK}) {
+            for (int from = 0; from < 64; ++from) {
+                for (int to = 0; to < 64; ++to) {
+                    sum += search.historyScore(c, static_cast<Square>(from),
+                                               static_cast<Square>(to));
+                }
+            }
+        }
+        return sum;
+    };
+    const long long before = sumHistory();
+    ASSERT_GT(before, 0);
+    ASSERT_FALSE(search.killerMove(1, 0).isNull());
+
+    search.think(board, 0);  // Searches nothing: only the preparation runs
+    EXPECT_LE(sumHistory(), before / 2);
+    EXPECT_GT(sumHistory(), 0);
+    EXPECT_TRUE(search.killerMove(1, 0).isNull());
+}
+
+// -----------------------------------------------------------------------------
+// 50-move rule
+// -----------------------------------------------------------------------------
+TEST_F(SearchTest, FiftyMoveRuleDrawsAtEveryDepth) {
+    Board board;
+    // A queen up, but every move is quiet and completes the 50 moves
+    ASSERT_TRUE(board.setFen("4k3/8/8/8/8/8/8/Q3K3 w - - 99 80"));
+    for (int depth : {1, 3}) {
+        tt.clear();
+        EXPECT_EQ(Search(tt).think(board, depth).score, 0) << depth;
+    }
+}
+
+TEST_F(SearchTest, MateOutranksTheFiftyMoveRule) {
+    Board board;
+    ASSERT_TRUE(board.setFen("k7/8/1K6/8/8/8/8/7R w - - 99 80"));
+    for (int depth : {1, 3}) {
+        tt.clear();
+        EXPECT_EQ(Search(tt).think(board, depth).score, Score::mateIn(1)) << depth;
+    }
+}
+
+TEST_F(SearchTest, FiftyMoveDrawIgnoresCachedScores) {
+    Board board;
+    ASSERT_TRUE(board.setFen("4k3/8/8/8/8/8/8/Q3K3 w - - 99 80"));
+    MoveList moves;
+    generateLegalMoves(board, moves);
+    for (const Move& m : moves) {  // As if each child had been searched with a fresh clock
+        Board child = board;
+        child.makeMove(m);
+        tt.store(Zobrist::computeHash(child), Move{}, -900, 10, TTFlag::EXACT);
+    }
+    EXPECT_EQ(Search(tt).think(board, 2).score, 0);
+}
+
+// -----------------------------------------------------------------------------
+// Dead positions
+// -----------------------------------------------------------------------------
+TEST_F(SearchTest, DeadPositionScoresAsDraw) {
+    Board board;
+    ASSERT_TRUE(board.setFen("4k3/8/8/8/8/8/8/2B1K3 w - - 0 1"));
+    EXPECT_EQ(Search(tt).think(board, 3).score, 0);
+
+    // Winning the rook leaves K+B against K, reached only in quiescence
+    tt.clear();
+    ASSERT_TRUE(board.setFen("4k3/8/8/8/8/8/1r6/B3K3 w - - 0 1"));
+    EXPECT_EQ(Search(tt).think(board, 1).score, 0);
+}
+
+// -----------------------------------------------------------------------------
+// Null move pruning never passes twice in a row
+// -----------------------------------------------------------------------------
+TEST_F(SearchTest, NeverPlaysTwoNullMovesInARow) {
+    Board board;  // Two nulls need depth 8 below the root
+    ASSERT_TRUE(board.setFen("4k3/8/8/3r4/3R4/8/8/4K3 w - - 0 1"));
+    Search search(tt);
+    search.think(board, 9);
+    EXPECT_EQ(search.longestNullRun(), 1);
+}
+
+TEST_F(SearchTest, NodeCountIs64Bit) {
+    static_assert(std::is_same_v<decltype(SearchInfo::nodes), long long>);
 }

@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "engine_session.hpp"
+#include "movegen.hpp"
 
 namespace {
 
@@ -408,4 +409,76 @@ TEST_F(EngineSessionTest, SearchStopsAtTimeLimit) {
         if (report.depth == 2) std::this_thread::sleep_for(std::chrono::milliseconds(600));
     });
     EXPECT_EQ(info.depth, 2);
+}
+
+// -----------------------------------------------------------------------------
+// Transposition table size
+// -----------------------------------------------------------------------------
+
+TEST_F(EngineSessionTest, ResizesHashButNotDuringSearch) {
+    const size_t small = session.hashEntries();
+    ASSERT_TRUE(session.setHashSize(4));
+    EXPECT_EQ(session.hashEntries(), small * 4);
+    ASSERT_TRUE(session.setHashSize(0));  // Clamped
+    EXPECT_EQ(session.hashEntries(), small);
+
+    session.search(1, 0, [&](const SearchInfo&) {
+        EXPECT_FALSE(session.setHashSize(4));
+        EXPECT_EQ(session.hashEntries(), small);
+    });
+}
+
+TEST(TranspositionTableTest, FailedResizeKeepsTheOldTable) {
+    TranspositionTable tt{1};
+    tt.store(42, Move{}, 7, 3, TTFlag::EXACT);
+    const size_t entries = tt.entryCount();
+
+    // More entries than a vector can hold, so this throws on every machine
+    EXPECT_ANY_THROW(tt.resize(std::numeric_limits<size_t>::max() / (1024 * 1024)));
+
+    EXPECT_EQ(tt.entryCount(), entries);
+    TTEntry entry;
+    ASSERT_TRUE(tt.probe(42, entry));
+    EXPECT_EQ(entry.score, 7);
+}
+
+// -----------------------------------------------------------------------------
+// Dead positions and large counters
+// -----------------------------------------------------------------------------
+
+TEST(BoardRulesTest, RecognisesDeadPositions) {
+    initAttackTables();
+    Board board;
+    for (const char* fen : {"4k3/8/8/8/8/8/8/4K3 w - - 0 1", "4k3/8/8/8/8/8/8/1N2K3 w - - 0 1",
+                            "4kb2/8/8/8/8/8/8/4K3 w - - 0 1",
+                            "4kb2/8/8/8/8/8/8/2B1K3 w - - 0 1",     // One square colour
+                            "4k3/8/8/8/8/B7/8/2B1K3 w - - 0 1"}) {
+        ASSERT_TRUE(board.setFen(fen)) << fen;
+        EXPECT_TRUE(board.isDeadPosition()) << fen;
+    }
+    for (const char* fen :
+         {"2b1k3/8/8/8/8/8/8/2B1K3 w - - 0 1",  // Opposite colours
+          "4k3/8/8/8/8/8/8/1NN1K3 w - - 0 1", "1n2k3/8/8/8/8/8/8/1N2K3 w - - 0 1",
+          "1n2k3/8/8/8/8/8/8/2B1K3 w - - 0 1", "4k3/8/8/8/8/8/4P3/4K3 w - - 0 1",
+          "4k3/8/8/8/8/8/8/R3K3 w - - 0 1", "4k3/8/8/8/8/8/8/Q3K3 w - - 0 1"}) {
+        ASSERT_TRUE(board.setFen(fen)) << fen;
+        EXPECT_FALSE(board.isDeadPosition()) << fen;
+    }
+}
+
+TEST_F(EngineSessionTest, ReadsBackEveryCounterItPrints) {
+    ASSERT_TRUE(session.setPosition("4k3/8/8/8/8/8/8/4K3 w - - 9999 9999"));
+    play({"e1d1", "e8d8"});
+    EXPECT_EQ(session.fen(), "3k4/8/8/8/8/8/8/3K4 w - - 10001 10000");
+    ASSERT_TRUE(session.setPosition(session.fen()));
+
+    // At the largest int the counters stop instead of overflowing
+    const std::string last = "4k3/8/8/8/8/8/8/4K3 b - - 2147483647 2147483647";
+    ASSERT_TRUE(session.setPosition(last));
+    EXPECT_EQ(session.fen(), last);
+    play({"e8d8"});
+    EXPECT_EQ(session.fen(), "3k4/8/8/8/8/8/8/4K3 w - - 2147483647 2147483647");
+
+    EXPECT_FALSE(session.setPosition("4k3/8/8/8/8/8/8/4K3 w - - 2147483648 1"));
+    EXPECT_FALSE(session.setPosition("4k3/8/8/8/8/8/8/4K3 w - - 0 2147483648"));
 }

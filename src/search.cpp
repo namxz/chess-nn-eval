@@ -136,6 +136,54 @@ bool Search::isRepetition(Key hash) const {
 }
 
 // =============================================================================
+// Time control
+// =============================================================================
+
+long long Search::elapsedMs() const {
+    auto elapsed = std::chrono::steady_clock::now() - startTime_;
+    return std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
+}
+
+// Called once per node. The clock is read only every 2048 nodes, and never without a
+// limit, so untimed searches stay deterministic
+bool Search::outOfTime() {
+    if (!aborted_ && hardMs_ > 0 && (nodes_ & 2047) == 0) aborted_ = elapsedMs() >= hardMs_;
+    return aborted_;
+}
+
+// =============================================================================
+// Draws and mate scores
+// =============================================================================
+
+namespace {
+
+// Drawn whatever the search would find: nobody can mate, or 50 moves each have passed
+// without a capture or pawn move (unless the last of them gave mate)
+bool isDrawByRule(const Board& board) {
+    if (board.isDeadPosition()) return true;
+    if (board.halfmoveClock() < 100) return false;
+    if (!isInCheck(board, board.sideToMove())) return true;
+
+    MoveList moves;
+    generateLegalMoves(board, moves);
+    return !moves.empty();
+}
+
+// Mate scores count plies from the root, but a cached position can be reached at any
+// ply, so the table holds them counted from the node itself
+int scoreToTT(int score, int ply) {
+    if (!Score::isMateScore(score)) return score;
+    return score > 0 ? score + ply : score - ply;
+}
+
+int scoreFromTT(int score, int ply) {
+    if (!Score::isMateScore(score)) return score;
+    return score > 0 ? score - ply : score + ply;
+}
+
+}  // namespace
+
+// =============================================================================
 // scoreMove() — assigns an ordering priority to a move (higher = search first)
 // =============================================================================
 
@@ -218,6 +266,8 @@ int tacticalScore(const Board& board, const Move& m) {
 
 int Search::quiesce(Board& board, int alpha, int beta, int ply, int pliesLeft) {
     ++nodes_;
+    if (outOfTime()) return 0;  // Discarded by the caller
+    if (ply > 0 && isDrawByRule(board)) return 0;
 
     MoveList moves;
     bool inCheck = isInCheck(board, board.sideToMove());
@@ -258,6 +308,7 @@ int Search::quiesce(Board& board, int alpha, int beta, int ply, int pliesLeft) {
         }
 
         int score = -quiesce(copy, -beta, -alpha, ply + 1, pliesLeft - 1);
+        if (aborted_) return 0;
         if (score >= beta) return beta;
         if (score > alpha) alpha = score;
     }
@@ -269,10 +320,12 @@ int Search::quiesce(Board& board, int alpha, int beta, int ply, int pliesLeft) {
 // =============================================================================
 
 int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply,
-                      std::vector<Move>& pv) {
+                      std::vector<Move>& pv, int nullRun) {
     ++nodes_;
+    if (outOfTime()) return 0;  // Discarded by the caller
 
     if (depth <= 0) return quiesce(board, alpha, beta, ply);
+    if (ply > 0 && isDrawByRule(board)) return 0;  // Before the TT: its key has no clock
     Key hash = board.key();
 
     // Repetition detection: if we reached a position that appeared earlier in the game
@@ -284,12 +337,13 @@ int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply,
     // TT probe
     TTEntry ttEntry;
     if (tt_.probe(hash, ttEntry) && ttEntry.depth >= depth) {
+        int ttScore = scoreFromTT(ttEntry.score, ply);
         if (ttEntry.flag == TTFlag::EXACT) {
-            return ttEntry.score;
-        } else if (ttEntry.flag == TTFlag::LOWERBOUND && ttEntry.score >= beta) {
-            return ttEntry.score;
-        } else if (ttEntry.flag == TTFlag::UPPERBOUND && ttEntry.score <= alpha) {
-            return ttEntry.score;
+            return ttScore;
+        } else if (ttEntry.flag == TTFlag::LOWERBOUND && ttScore >= beta) {
+            return ttScore;
+        } else if (ttEntry.flag == TTFlag::UPPERBOUND && ttScore <= alpha) {
+            return ttScore;
         }
     }
 
@@ -298,12 +352,13 @@ int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply,
     // Reduction R=3: search at depth - 1 - 3 after the null move.
     // Conditions: not in check, not at root (ply > 0), depth >= 4,
     //             and the side to move has at least one non-pawn piece
-    //             (avoid zugzwang in pawn endgames).
+    //             (avoid zugzwang in pawn endgames). Never right after another
+    //             null move: two passes only repeat the position at a lower depth.
     // -------------------------------------------------------------------------
     constexpr int R = 3;
     bool inCheck = isInCheck(board, board.sideToMove());
 
-    if (!inCheck && ply > 0 && depth >= 4) {
+    if (!inCheck && ply > 0 && depth >= 4 && nullRun == 0) {
         Colour us = board.sideToMove();
         Bitboard nonPawnPieces = board.pieces(us, PieceType::KNIGHT)
                                | board.pieces(us, PieceType::BISHOP)
@@ -315,8 +370,10 @@ int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply,
             nullBoard.flipSideToMove(); // Pass the turn to opponent
 
             std::vector<Move> nullPv;
+            longestNullRun_ = std::max(longestNullRun_, nullRun + 1);
             int nullScore = -alphaBeta(nullBoard, depth - 1 - R, -beta, -beta + 1,
-                                       ply + 1, nullPv);
+                                       ply + 1, nullPv, nullRun + 1);
+            if (aborted_) return 0;
 
             if (nullScore >= beta) {
                 return beta; // Null move cutoff: position is too good, prune!
@@ -377,6 +434,7 @@ int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply,
             score = -alphaBeta(copy, depth - 1, -beta, -alpha, ply + 1, childPv);
         }
         historyKeys_.pop_back();
+        if (aborted_) return 0;  // An unfinished score must not reach the TT or history
         if (score > bestScore) {
             bestScore = score;
             bestMove = moves[i];
@@ -404,14 +462,16 @@ int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply,
                 // Increment history for this from->to pair
                 int colour = (board.sideToMove() == Colour::WHITE) ? 0 : 1;
                 int depthBonus = depth * depth; // Reward deeper cutoffs more
-                history_[colour][static_cast<int>(moves[i].from())][static_cast<int>(moves[i].to())] += depthBonus;
+                int& entry = history_[colour][static_cast<int>(moves[i].from())]
+                                     [static_cast<int>(moves[i].to())];
+                entry = updatedHistory(entry, depthBonus);
             }
             break;
         }
     }
 
     // TT store: key, bestMove, score, depth, flag
-    tt_.store(hash, bestMove, bestScore, depth, flag);
+    tt_.store(hash, bestMove, scoreToTT(bestScore, ply), depth, flag);
 
     return bestScore;
 }
@@ -470,18 +530,38 @@ std::vector<Move> rootPv(const Board& root, const std::vector<Move>& line, Move 
 
 SearchInfo Search::think(Board& board, int maxDepth, const std::vector<Key>& gameHistory,
                          long long timeLimitMs, const DepthCallback& onDepth) {
+    return think(board, SearchLimits::timeLimited(maxDepth, timeLimitMs), gameHistory, onDepth);
+}
+
+SearchInfo Search::think(Board& board, const SearchLimits& limits,
+                         const std::vector<Key>& gameHistory, const DepthCallback& onDepth) {
     nodes_ = 0;
+    aborted_ = false;
+    longestNullRun_ = 0;
     historyKeys_ = gameHistory;
+
+    // Old statistics fade, and killers belong to the plies of the previous root
+    for (auto& byFrom : history_) {
+        for (auto& byTo : byFrom) {
+            for (int& score : byTo) score /= 2;
+        }
+    }
+    for (auto& plyKillers : killers_) {
+        for (Move& m : plyKillers) m = Move{};
+    }
+
     SearchInfo info;
     info.depth = 0;
     info.nodes = 0;
 
-    auto startTime = std::chrono::steady_clock::now();
+    if (limits.softMs > 0 || limits.hardMs > 0) startTime_ = std::chrono::steady_clock::now();
 
     // Iterative deepening: search depth 1, then depth 2, up to maxDepth
-    for (int depth = 1; depth <= maxDepth; ++depth) {
+    for (int depth = 1; depth <= limits.depth; ++depth) {
+        hardMs_ = depth > 1 ? limits.hardMs : 0;  // Depth 1 finishes: there is always a move
         std::vector<Move> pv;
         int score = alphaBeta(board, depth, -Score::INF, Score::INF, 0, pv);
+        if (aborted_) break;  // The result stays that of the last finished depth
 
         info.depth = depth;
         info.score = score;
@@ -501,17 +581,8 @@ SearchInfo Search::think(Board& board, int maxDepth, const std::vector<Key>& gam
 
         if (onDepth) onDepth(info);
 
-        // Check elapsed time after each completed depth iteration
-        if (timeLimitMs > 0) {
-            auto now = std::chrono::steady_clock::now();
-            auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - startTime).count();
-
-            // If we've used more than 50% of allocated time, the next depth will
-            // likely take 3-4x longer and exceed the budget. Stop safely now!
-            if (elapsedMs >= timeLimitMs / 2) {
-                break;
-            }
-        }
+        // The next depth takes several times longer, so do not start it this late
+        if (limits.softMs > 0 && elapsedMs() >= limits.softMs) break;
 
         // If a forced mate is found, we don't need to search deeper
         if (Score::isMateScore(score) && score > 0) {
@@ -519,5 +590,6 @@ SearchInfo Search::think(Board& board, int maxDepth, const std::vector<Key>& gam
         }
     }
 
+    info.nodes = nodes_;  // Includes an abandoned depth
     return info;
 }

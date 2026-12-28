@@ -1,5 +1,8 @@
 #include "../include/uci.hpp"
 
+#include <algorithm>
+#include <cctype>
+#include <charconv>
 #include <memory>
 #include <sstream>
 
@@ -14,6 +17,56 @@ UCI::UCI() {
     // (on the heap: a network is too large for the stack)
     auto network = std::make_unique<NN::Network>();
     if (network->load("weights.bin")) session_.setNetwork(*network);
+}
+
+// =============================================================================
+// Time management
+// =============================================================================
+
+SearchLimits UCI::clockLimits(int depth, long long remainingMs, long long incrementMs) {
+    constexpr long long kReserveMs = 30;            // Lost to GUI and pipe latency
+    constexpr long long kCeilingMs = 1'000'000'000'000;  // Keeps the arithmetic in range
+    long long remaining = std::clamp(remainingMs, 0LL, kCeilingMs);
+    long long increment = std::clamp(incrementMs, 0LL, kCeilingMs);
+
+    // Budget = (remaining time / 25) + 3/4 of increment. A hard position may take up to
+    // three budgets, but never more than a third of the clock or into the reserve
+    long long budget = remaining / 25 + increment * 3 / 4;
+    long long hard = std::max(std::min({budget * 3, remaining / 3, remaining - kReserveMs}), 1LL);
+    long long soft = std::clamp(budget / 2, 1LL, hard);
+    return {depth, soft, hard};
+}
+
+SearchLimits UCI::moveTimeLimits(int depth, long long moveTimeMs) {
+    constexpr long long kReserveMs = 10;
+    long long limit = std::max(moveTimeMs, kReserveMs + 1) - kReserveMs;
+    return {depth, limit, limit};  // The time was asked for, so use all of it
+}
+
+// =============================================================================
+// handleSetOption: setoption name <id> value <x>. Only 'Hash' is supported
+// =============================================================================
+
+void UCI::handleSetOption(const std::string& args) {
+    std::istringstream stream(args);
+    std::string token, name, value;
+    stream >> token;
+    if (token != "name") return;
+    while (stream >> token && token != "value") {
+        for (char& c : token) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        name += name.empty() ? token : " " + token;
+    }
+    stream >> value;
+
+    if (name != "hash") return;
+
+    long long mb = 0;
+    const char* end = value.data() + value.size();
+    auto [parsed, error] = std::from_chars(value.data(), end, mb);
+    if (error != std::errc{} || parsed != end) return;  // Invalid: keep the current size
+
+    mb = std::clamp(mb, 0LL, static_cast<long long>(EngineSession::kMaxHashMb));
+    session_.setHashSize(static_cast<size_t>(mb));  // On failure the old table stays
 }
 
 // =============================================================================
@@ -58,11 +111,12 @@ void UCI::handleGo(const std::string& args, std::ostream& out) {
     std::string token;
 
     int depth = 64; // Max depth ceiling (search will be stopped by time limit)
-    int movetime = 0;
-    int wtime = 0;
-    int btime = 0;
-    int winc = 0;
-    int binc = 0;
+    long long movetime = 0;
+    long long wtime = 0;
+    long long btime = 0;
+    long long winc = 0;
+    long long binc = 0;
+    bool hasClock = false;  // A clock at or below zero still counts as one
 
     while (stream >> token) {
         if (token == "depth") {
@@ -71,8 +125,10 @@ void UCI::handleGo(const std::string& args, std::ostream& out) {
             stream >> movetime;
         } else if (token == "wtime") {
             stream >> wtime;
+            hasClock = true;
         } else if (token == "btime") {
             stream >> btime;
+            hasClock = true;
         } else if (token == "winc") {
             stream >> winc;
         } else if (token == "binc") {
@@ -80,31 +136,19 @@ void UCI::handleGo(const std::string& args, std::ostream& out) {
         }
     }
 
-    long long timeLimitMs = 0;
+    SearchLimits limits{depth, 0, 0};
 
     if (movetime > 0) {
-        timeLimitMs = movetime;
-    } else if (wtime > 0 || btime > 0) {
-        // Tournament time management:
-        // Budget = (remaining time / 25) + 3/4 of increment
-        int myTime = (board().sideToMove() == Colour::WHITE) ? wtime : btime;
-        int myInc  = (board().sideToMove() == Colour::WHITE) ? winc  : binc;
-
-        timeLimitMs = (myTime / 25) + (myInc * 3 / 4);
-
-        // Emergency buffer: never use more than 80% of remaining time on a single move
-        if (timeLimitMs > (myTime * 8 / 10)) {
-            timeLimitMs = (myTime * 8 / 10);
-        }
-        if (timeLimitMs < 10) {
-            timeLimitMs = 10; // Minimum 10ms
-        }
+        limits = moveTimeLimits(depth, movetime);
+    } else if (hasClock) {
+        bool white = board().sideToMove() == Colour::WHITE;
+        limits = clockLimits(depth, white ? wtime : btime, white ? winc : binc);
     } else if (depth == 64) {
         // Default snappy move if neither depth nor time control is provided
-        depth = 4;
+        limits.depth = 4;
     }
 
-    SearchInfo info = session_.search(depth, timeLimitMs);
+    SearchInfo info = session_.search(limits);
 
     // Print UCI info output
     out << "info depth " << info.depth << " score cp " << info.score << " nodes " << info.nodes;
@@ -130,13 +174,17 @@ void UCI::processCommand(const std::string& line, std::ostream& out) {
     if (cmd == "uci") {
         out << "id name chess-nn-eval\n";
         out << "id author namxz\n";
+        out << "option name Hash type spin default " << EngineSession::kDefaultHashMb << " min "
+            << EngineSession::kMinHashMb << " max " << EngineSession::kMaxHashMb << "\n";
         out << "uciok\n" << std::flush;
     } else if (cmd == "isready") {
         out << "readyok\n" << std::flush;
     } else if (cmd == "ucinewgame") {
         session_.newGame();
     } else if (cmd == "setoption") {
-        // Ignored: engine currently uses default configuration
+        std::string rest;
+        std::getline(stream, rest);
+        handleSetOption(rest);
     } else if (cmd == "position") {
         std::string rest;
         std::getline(stream, rest);

@@ -1,6 +1,7 @@
 #include "../include/engine_session.hpp"
 
 #include <algorithm>
+#include <new>
 
 #include "../include/movegen.hpp"
 #include "../include/zobrist.hpp"
@@ -114,7 +115,22 @@ bool EngineSession::setNetwork(const NN::Network& network) {
     return true;
 }
 
+bool EngineSession::setHashSize(size_t mb) {
+    if (searching_) return false;
+
+    try {
+        tt_.resize(std::clamp(mb, kMinHashMb, kMaxHashMb));
+    } catch (const std::bad_alloc&) {
+        return false;
+    }
+    return true;
+}
+
 SearchInfo EngineSession::search(int depth, long long timeLimitMs, const DepthCallback& onDepth) {
+    return search(SearchLimits::timeLimited(depth, timeLimitMs), onDepth);
+}
+
+SearchInfo EngineSession::search(const SearchLimits& limits, const DepthCallback& onDepth) {
     if (searching_) return SearchInfo{};
 
     // Resets the flag on every exit path, including a throwing callback
@@ -127,7 +143,7 @@ SearchInfo EngineSession::search(int depth, long long timeLimitMs, const DepthCa
     } guard(searching_);
 
     Board root = board_;
-    return search_.think(root, depth, gameHistory_, timeLimitMs, onDepth);
+    return search_.think(root, limits, gameHistory_, onDepth);
 }
 
 // =============================================================================

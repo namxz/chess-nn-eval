@@ -51,10 +51,13 @@ public:
             pow2Count *= 2;
         }
 
-        table_.resize(pow2Count);
+        // Allocate before releasing: if this throws, the old table is still intact
+        std::vector<TTEntry> next(pow2Count);
+        table_.swap(next);
         mask_ = pow2Count - 1;
-        clear();
     }
+
+    size_t entryCount() const { return table_.size(); }
 
     void clear() {
         std::fill(table_.begin(), table_.end(), TTEntry{});

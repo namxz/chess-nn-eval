@@ -1,6 +1,7 @@
 #include "../include/board.hpp"
 
 #include <algorithm>
+#include <limits>
 
 #include "../include/movegen.hpp"
 
@@ -33,6 +34,17 @@ void Board::putPiece(Piece p, Square s) {
     // The first term drops whatever the mailbox held here (nothing: a zero key)
     key_ ^= Zobrist::pieceKey(pieceAt(s), s) ^ Zobrist::pieceKey(p, s);
     mailbox_[static_cast<size_t>(s)] = p;
+}
+
+bool Board::isDeadPosition() const {
+    if (pieces(PieceType::PAWN) | pieces(PieceType::ROOK) | pieces(PieceType::QUEEN)) return false;
+
+    Bitboard knights = pieces(PieceType::KNIGHT);
+    Bitboard bishops = pieces(PieceType::BISHOP);
+    if (popcount(knights | bishops) <= 1) return true;
+
+    constexpr Bitboard kDarkSquares = 0xAA55AA55AA55AA55ULL;
+    return !knights && (!(bishops & kDarkSquares) || !(bishops & ~kDarkSquares));
 }
 
 // Helper function to map a character to a Piece enum
@@ -114,13 +126,18 @@ bool Board::setFen(const std::string& fen) {
     return true;
 }
 
-// Parses a non-negative decimal counter without throwing (at most 4 digits)
+// Counters stop here rather than overflow, so whatever toFen prints parses again
+static constexpr int kMaxCounter = std::numeric_limits<int>::max();
+
+// Parses a non-negative decimal counter up to kMaxCounter without throwing
 static bool parseCounter(const std::string& text, int& value) {
-    if (text.empty() || text.size() > 4) return false;
+    if (text.empty()) return false;
     value = 0;
     for (char c : text) {
         if (c < '0' || c > '9') return false;
-        value = value * 10 + (c - '0');
+        int digit = c - '0';
+        if (value > (kMaxCounter - digit) / 10) return false;
+        value = value * 10 + digit;
     }
     return true;
 }
@@ -320,7 +337,7 @@ void Board::makeMove(Move m) {
     // Halfmove clock: reset by captures and pawn moves, otherwise advanced
     if (typeOf(movingPiece) == PieceType::PAWN || pieceAt(to) != Piece::NONE) {
         halfmoveClock_ = 0;
-    } else {
+    } else if (halfmoveClock_ < kMaxCounter) {
         halfmoveClock_++;
     }
 
@@ -392,7 +409,7 @@ void Board::makeMove(Move m) {
     }
 
     // 7. Update side to move & fullmove number
-    if (us == Colour::BLACK) {
+    if (us == Colour::BLACK && fullmoveNumber_ < kMaxCounter) {
         fullmoveNumber_++;
     }
     sideToMove_ = flip(us);
