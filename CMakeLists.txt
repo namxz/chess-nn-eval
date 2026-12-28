@@ -83,6 +83,14 @@ target_link_libraries(chess_native PUBLIC chess_core)
 add_executable(chess_nn_eval src/main.cpp)
 target_link_libraries(chess_nn_eval PRIVATE chess_native)
 
+# Data tool for tools/tune_eval.py, not part of the engine
+option(BUILD_TUNING "Build the evaluation tuning tool" OFF)
+
+if (BUILD_TUNING)
+    add_executable(eval_features tools/eval_features.cpp)
+    target_link_libraries(eval_features PRIVATE chess_core)
+endif()
+
 # Unit tests — pulled in automatically via FetchContent
 option(BUILD_TESTS "Build unit tests" ON)
 
