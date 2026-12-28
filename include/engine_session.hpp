@@ -17,7 +17,7 @@
 // UCI adapter natively or by a C ABI in WebAssembly.
 // While a search is running (i.e. from inside its depth callback) every operation
 // that would change the session is rejected; queries remain safe.
-// Large object (~400 KB of weights inline): prefer heap or static storage.
+// Large object (search tables): prefer heap or static storage.
 // =============================================================================
 
 enum class GameStatus : int {
