@@ -43,8 +43,12 @@ class Board {
     Square enPassantSquare() const { return epSquare_; }
     int halfmoveClock() const { return halfmoveClock_; }
     int fullmoveNumber() const { return fullmoveNumber_; }
-    // Zobrist key, kept up to date by every change (equals Zobrist::computeHash)
+    // Zobrist key, kept up to date by every change (equals Zobrist::computeHash;
+    // putPiece and removePiece leave out the en passant part, which hangs on the pawns)
     Key key() const { return key_; }
+    // The en passant part of the key: zero unless a pawn can take on the square
+    // (pins aside), so that a position equals its later recurrence
+    Key enPassantKey() const;
 
     // True if no sequence of legal moves can end in mate: bare kings, one minor piece,
     // or bishops only, all on one square colour

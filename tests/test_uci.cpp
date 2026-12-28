@@ -185,3 +185,83 @@ TEST(UCITest, SetOptionResizesHash) {
         EXPECT_EQ(uci.hashEntries(), small) << low;
     }
 }
+
+// -----------------------------------------------------------------------------
+// Protocol details
+// -----------------------------------------------------------------------------
+namespace {
+
+std::string run(UCI& uci, const std::string& command) {
+    std::ostringstream out;
+    uci.processCommand(command, out);
+    return out.str();
+}
+
+bool has(const std::string& text, const std::string& part) {
+    return text.find(part) != std::string::npos;
+}
+
+// Bare kings: every move is an instant draw, so any depth is quick
+constexpr const char* kBareKings = "position fen 4k3/8/8/8/8/8/8/4K3 w - - 0 1";
+
+}  // namespace
+
+TEST(UCITest, ReportsMateInMoves) {
+    UCI uci;
+    run(uci, "position fen 6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1");
+    std::string out = run(uci, "go depth 3");
+    EXPECT_TRUE(has(out, " score mate 1 ")) << out;
+
+    run(uci, "position fen 7k/R7/8/8/8/8/8/1R5K b - - 0 1");
+    out = run(uci, "go depth 2");
+    EXPECT_TRUE(has(out, " score mate -1 ")) << out;
+}
+
+TEST(UCITest, GivenDepthAndNodesAreHonoured) {
+    UCI uci;
+    run(uci, kBareKings);
+    std::string out = run(uci, "go depth 64");
+    EXPECT_TRUE(has(out, "info depth 64 ")) << out;
+    out = run(uci, "go infinite");
+    EXPECT_TRUE(has(out, "info depth 4 ")) << out;
+
+    run(uci, "position startpos");
+    out = run(uci, "go nodes 30000");
+    EXPECT_TRUE(has(out, " nodes 30000 ")) << out;
+}
+
+TEST(UCITest, BadDepthStillGivesAMove) {
+    UCI uci;
+    for (const char* command : {"go depth 0", "go depth -3", "go depth x"}) {
+        const std::string out = run(uci, command);
+        EXPECT_TRUE(has(out, "info depth 1 ")) << command << '\n' << out;
+        EXPECT_FALSE(has(out, "bestmove 0000")) << command;
+    }
+    run(uci, "position fen 7k/6Q1/6K1/8/8/8/8/8 b - - 0 1");
+    EXPECT_TRUE(has(run(uci, "go depth 1"), "bestmove 0000"));
+}
+
+TEST(UCITest, StopsAtTheFirstIllegalMove) {
+    UCI uci;
+    const std::string out = run(uci, "position startpos moves e2e4 e2e4 e7e5");
+    EXPECT_EQ(out, "info string illegal move e2e4\n");
+    EXPECT_EQ(uci.board().pieceAt(Square::SQ_E7), Piece::B_PAWN);
+}
+
+TEST(UCITest, ReportsAnInvalidFen) {
+    UCI uci;
+    run(uci, "position startpos moves e2e4");
+    const std::string before = uci.board().toFen();
+    const std::string out = run(uci, "position fen nonsense moves e7e5");
+    EXPECT_TRUE(has(out, "info string invalid fen")) << out;
+    EXPECT_EQ(uci.board().toFen(), before);
+}
+
+TEST(UCITest, HugeClockDoesNotOverflow) {
+    UCI uci;
+    run(uci, kBareKings);
+    const std::string out = run(uci,
+                                "go wtime 9223372036854775807 btime 9223372036854775807 "
+                                "winc 9223372036854775807 binc 9223372036854775807");
+    EXPECT_TRUE(has(out, "info depth 64 ")) << out;  // No limit wrapped around to "now"
+}

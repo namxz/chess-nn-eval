@@ -44,6 +44,6 @@ private:
     bool quit_{false};
 
     void handleSetOption(const std::string& args);
-    void handlePosition(const std::string& args);
+    void handlePosition(const std::string& args, std::ostream& out);
     void handleGo(const std::string& args, std::ostream& out);
 };

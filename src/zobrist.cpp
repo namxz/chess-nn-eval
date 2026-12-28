@@ -18,11 +18,8 @@ Key computeHash(const Board& board) {
     // 2. Hash castling rights
     hash ^= castlingKey(board.castlingRights());
 
-    // 3. Hash en-passant square
-    Square epSq = board.enPassantSquare();
-    if (epSq != Square::SQ_NONE) {
-        hash ^= epKey(epSq);
-    }
+    // 3. Hash en-passant square, if it can matter
+    hash ^= board.enPassantKey();
 
     // 4. Hash side to move (if Black to move, XOR sideKey)
     if (board.sideToMove() == Colour::BLACK) {

@@ -23,16 +23,23 @@ void Board::clear() {
     key_ = Zobrist::castlingKey(castling_);  // The only term an empty board has
 }
 
+Key Board::enPassantKey() const {
+    if (epSquare_ == Square::SQ_NONE) return 0ULL;
+    Bitboard takers = pawnAttacks(flip(sideToMove_), epSquare_) &
+                      pieces(sideToMove_, PieceType::PAWN);
+    return takers ? Zobrist::epKey(epSquare_) : 0ULL;
+}
+
 void Board::putPiece(Piece p, Square s) {
     if (p == Piece::NONE || s == Square::SQ_NONE) return;
+    if (pieceAt(s) != Piece::NONE) removePiece(s);  // Else its bits would stay behind
 
     size_t pIdx = static_cast<size_t>(p);
     size_t cIdx = static_cast<size_t>(colourOf(p));
 
     setBit(pieces_[pIdx], s);
     setBit(colours_[cIdx], s);
-    // The first term drops whatever the mailbox held here (nothing: a zero key)
-    key_ ^= Zobrist::pieceKey(pieceAt(s), s) ^ Zobrist::pieceKey(p, s);
+    key_ ^= Zobrist::pieceKey(p, s);
     mailbox_[static_cast<size_t>(s)] = p;
 }
 
@@ -332,7 +339,7 @@ void Board::makeMove(Move m) {
     if (movingPiece == Piece::NONE) return;
 
     // Take the old castling and en passant terms out of the key; the new ones go in below
-    key_ ^= Zobrist::castlingKey(castling_) ^ Zobrist::epKey(epSquare_);
+    key_ ^= Zobrist::castlingKey(castling_) ^ enPassantKey();
 
     // Halfmove clock: reset by captures and pawn moves, otherwise advanced
     if (typeOf(movingPiece) == PieceType::PAWN || pieceAt(to) != Piece::NONE) {
@@ -413,12 +420,12 @@ void Board::makeMove(Move m) {
         fullmoveNumber_++;
     }
     sideToMove_ = flip(us);
-    key_ ^= Zobrist::castlingKey(castling_) ^ Zobrist::epKey(epSquare_) ^ Zobrist::sideKey();
+    key_ ^= Zobrist::castlingKey(castling_) ^ enPassantKey() ^ Zobrist::sideKey();
 }
 
 // For null move pruning — flips side to move and clears en passant square
 void Board::flipSideToMove() {
-    key_ ^= Zobrist::sideKey() ^ Zobrist::epKey(epSquare_);
+    key_ ^= Zobrist::sideKey() ^ enPassantKey();
     sideToMove_ = flip(sideToMove_);
     epSquare_   = Square::SQ_NONE; // En passant rights don't carry over a null move
 }
