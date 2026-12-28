@@ -26,3 +26,6 @@ chess-engine.js
 *.user
 .DS_Store
 Thumbs.db
+
+# Local working notes (spec, review findings, PR text)
+docs/
