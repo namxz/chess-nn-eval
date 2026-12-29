@@ -1029,3 +1029,48 @@ TEST_F(SearchTest, UnfinishedDepthGivesABetterMoveItFinished) {
     }
     EXPECT_GT(changed, 0);
 }
+
+// Every field follows from the key and the stored move, so an entry mixed from two writes
+// is found out. Four threads fight over one cluster, which holds four of the eight keys
+TEST(TranspositionTableTest, EntriesWrittenByManyThreadsAreWholeOrAbsent) {
+    TranspositionTable tt{1};
+    const auto keyOf = [](uint32_t i) { return (Key{i} + 1) * 0x9E37'79B9'0000'0000; };
+    const auto entryOf = [](Key key, uint16_t v) {
+        TTEntry entry;
+        entry.bestMove = Move(static_cast<Square>(v & 63), static_cast<Square>((v >> 6) & 63),
+                              static_cast<MoveFlag>(v >> 12));
+        entry.score = static_cast<int>(static_cast<uint32_t>(key >> 32) ^ (v * 40'503u));
+        entry.depth = v % 7;
+        entry.flag = static_cast<TTFlag>(1 + v % 3);
+        entry.eval = v % 20'000;
+        return entry;
+    };
+    std::atomic<int> torn{0};
+    std::atomic<int> hits{0};
+    std::vector<std::thread> threads;
+    for (uint32_t t = 0; t < 4; ++t) {
+        threads.emplace_back([&, t] {
+            uint32_t state = t + 1;
+            for (int i = 0; i < 200'000; ++i) {
+                state = state * 1'664'525 + 1'013'904'223;
+                const Key key = keyOf((state >> 8) % 8);
+                const auto v = static_cast<uint16_t>(state >> 16 | 1);  // Never the null move
+                const TTEntry wrote = entryOf(key, v);
+                tt.store(key, wrote.bestMove, wrote.score, wrote.depth, wrote.flag, wrote.eval);
+
+                TTEntry read;
+                if (!tt.probe(keyOf(state % 8), read)) continue;
+                ++hits;
+                const TTEntry whole = entryOf(read.key, read.bestMove.raw());
+                if (read.score != whole.score || read.depth != whole.depth ||
+                    read.flag != whole.flag || read.eval != whole.eval) {
+                    ++torn;
+                }
+            }
+        });
+    }
+    for (std::thread& thread : threads) thread.join();
+    EXPECT_EQ(torn, 0);
+    EXPECT_GT(hits, 0);
+}
+

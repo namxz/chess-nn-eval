@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "engine_session.hpp"
+#include "search_pool.hpp"
 
 // =============================================================================
 // UCI Protocol Engine
@@ -38,6 +39,7 @@ public:
     static SearchLimits moveTimeLimits(int depth, long long moveTimeMs);
 
     size_t hashEntries() const { return session_.hashEntries(); }
+    int threads() const { return pool_.threads(); }
 
     // Getter for game history
     const std::vector<Key>& gameHistory() const { return session_.gameHistory(); }
@@ -47,6 +49,7 @@ public:
 
 private:
     EngineSession session_;
+    SearchPool pool_{session_};  // The helper threads of 'Threads'
     bool quit_{false};
 
     // The search thread of loop(). session_ belongs to it until it is joined

@@ -1,6 +1,8 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -38,7 +40,12 @@ struct TTEntry {
 // -----------------------------------------------------------------------------
 // Transposition Table Cache
 // Clusters of four 16-byte entries, each cluster one cache line. The low key bits
-// pick the cluster and the upper 48 verify the position within it
+// pick the cluster and the upper 48 verify the position within it.
+//
+// Several threads may probe and store at once without locks. An entry is two words,
+// each read and written whole: the data, and the key (with the move in its unused low
+// bits) xor-ed with a mix of the data. Words of two different writes fail the key check,
+// so a torn entry reads as absent. resize, clear and newSearch need the table to itself
 // -----------------------------------------------------------------------------
 
 class TranspositionTable {
@@ -68,7 +75,9 @@ public:
     size_t entryCount() const { return table_.size() * kClusterSize; }
 
     void clear() {
-        std::fill(table_.begin(), table_.end(), Cluster{});
+        for (Cluster& cluster : table_) {
+            for (Slot& slot : cluster.slots) slot.write(0, Data{});
+        }
         generation_ = 0;
     }
 
@@ -90,32 +99,32 @@ public:
             eval = std::clamp(eval, -TTEntry::kMaxEval, TTEntry::kMaxEval);
         }
 
-        Slot* slot = find(cluster, key);
+        Entry old;
+        Slot* slot = find(cluster, key, old);
         if (slot) {
             // Keep a clearly deeper result of this search rather than a shallow one
-            if (slot->generation() == generation_ && storedDepth + kKeepMargin < slot->depth) {
+            if (old.data.generation() == generation_ &&
+                storedDepth + kKeepMargin < old.data.depth) {
                 return;
             }
-            if (bestMove.isNull()) bestMove = slot->move;
-            if (eval == TTEntry::kNoEval) eval = slot->eval;
+            if (bestMove.isNull()) bestMove = old.move;
+            if (eval == TTEntry::kNoEval) eval = old.data.eval;
         } else {
             slot = &victim(cluster);
         }
 
-        *slot = Slot{highBits(key),
-                     lowBits(key),
-                     bestMove,
-                     score,
-                     static_cast<int16_t>(eval),
-                     storedDepth,
-                     static_cast<uint8_t>(generation_ << 2 | static_cast<int>(flag))};
+        slot->write((key & kKeyMask) | bestMove.raw(),
+                    Data{score, static_cast<int16_t>(eval), storedDepth,
+                         static_cast<uint8_t>(generation_ << 2 | static_cast<int>(flag))});
     }
 
     bool probe(Key key, TTEntry& entry) const {
         const Cluster& cluster = table_[key & mask_];
         for (const Slot& slot : cluster.slots) {
-            if (slot.matches(key)) {
-                entry = {key, slot.move, slot.score, slot.depth, slot.flag(), slot.eval};
+            const Entry read = slot.read();
+            if (read.matches(key)) {
+                entry = {key,           read.move,        read.data.score,
+                         read.data.depth, read.data.flag(), read.data.eval};
                 return true;
             }
         }
@@ -128,13 +137,12 @@ private:
     static constexpr int kAgeWeight = 4;   // Plies of depth that one search of age costs
     static constexpr int kGenerationMask = 63;  // Six bits, above the two of the bound
 
-    static uint32_t highBits(Key key) { return static_cast<uint32_t>(key >> 32); }
-    static uint16_t lowBits(Key key) { return static_cast<uint16_t>(key >> 16); }
+    static constexpr Key kKeyMask = ~Key{0xFFFF};  // The bits of the key that are kept
+    // Odd, so that the product differs wherever the data does; it carries low bits
+    // upwards, into the part that is checked
+    static constexpr uint64_t kDataMix = 0x9E3779B97F4A7C15;
 
-    struct Slot {
-        uint32_t keyHigh{0};
-        uint16_t keyLow{0};
-        Move move{};
+    struct Data {
         int32_t score{0};  // Mate scores do not fit in 16 bits
         int16_t eval{0};
         uint8_t depth{0};
@@ -142,20 +150,52 @@ private:
 
         TTFlag flag() const { return static_cast<TTFlag>(genBound & 3); }
         int generation() const { return genBound >> 2; }
-        bool matches(Key key) const {
-            return keyHigh == highBits(key) && keyLow == lowBits(key) && flag() != TTFlag::NONE;
+    };
+    static_assert(sizeof(Data) == sizeof(uint64_t));
+
+    // One reading of a slot, taken apart
+    struct Entry {
+        Key key{0};  // Only the bits in kKeyMask mean anything
+        Move move{};
+        Data data{};
+
+        bool matches(Key wanted) const {
+            return ((key ^ wanted) & kKeyMask) == 0 && data.flag() != TTFlag::NONE;
+        }
+    };
+
+    // Relaxed: only each word has to be whole, and matches() tells whether they belong
+    // together. These compile to plain loads and stores
+    struct Slot {
+        std::atomic<uint64_t> check{0};
+        std::atomic<uint64_t> data{0};
+
+        Entry read() const {
+            const uint64_t bits = data.load(std::memory_order_relaxed);
+            const uint64_t word = check.load(std::memory_order_relaxed) ^ (bits * kDataMix);
+            return {word, std::bit_cast<Move>(static_cast<uint16_t>(word)),
+                    std::bit_cast<Data>(bits)};
+        }
+
+        void write(uint64_t word, const Data& value) {
+            const auto bits = std::bit_cast<uint64_t>(value);
+            data.store(bits, std::memory_order_relaxed);
+            check.store(word ^ (bits * kDataMix), std::memory_order_relaxed);
         }
     };
     static_assert(sizeof(Slot) == 16);
+    static_assert(std::atomic<uint64_t>::is_always_lock_free);
 
     struct alignas(64) Cluster {
         Slot slots[kClusterSize];
     };
     static_assert(sizeof(Cluster) == 64);
 
-    static Slot* find(Cluster& cluster, Key key) {
+    // The slot holding 'key', with what was read from it
+    static Slot* find(Cluster& cluster, Key key, Entry& found) {
         for (Slot& slot : cluster.slots) {
-            if (slot.matches(key)) return &slot;
+            found = slot.read();
+            if (found.matches(key)) return &slot;
         }
         return nullptr;
     }
@@ -165,9 +205,10 @@ private:
         Slot* worst = nullptr;
         int worstValue = 0;
         for (Slot& slot : cluster.slots) {
-            if (slot.flag() == TTFlag::NONE) return slot;
-            const int age = (generation_ - slot.generation()) & kGenerationMask;
-            const int value = slot.depth - kAgeWeight * age;
+            const Data data = slot.read().data;
+            if (data.flag() == TTFlag::NONE) return slot;
+            const int age = (generation_ - data.generation()) & kGenerationMask;
+            const int value = data.depth - kAgeWeight * age;
             if (!worst || value < worstValue) {
                 worst = &slot;
                 worstValue = value;
