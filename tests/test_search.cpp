@@ -6,6 +6,7 @@
 #include <thread>
 #include <type_traits>
 
+#include "bench.hpp"
 #include "board.hpp"
 #include "movegen.hpp"
 #include "search.hpp"
@@ -275,17 +276,24 @@ TEST_F(SearchTest, HardLimitAbandonsTheRunningDepth) {
     ASSERT_TRUE(board.setFen(kKiwipete));
     const std::string before = board.toFen();
 
+    // Use up the time once a depth is so large that the next one must read the clock,
+    // which happens every 2048 nodes
     int reports = 0;
+    int slowDepth = 0;
     SearchInfo last;
     Search search(tt);
-    SearchInfo info = search.think(board, SearchLimits{5, 0, 200}, {}, [&](const SearchInfo& r) {
+    SearchInfo info = search.think(board, SearchLimits{20, 0, 200}, {}, [&](const SearchInfo& r) {
         ++reports;
         last = r;
-        if (r.depth == 2) std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        if (slowDepth == 0 && r.nodes > 4096) {
+            slowDepth = r.depth;
+            std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        }
     });
 
-    EXPECT_EQ(reports, 2);
-    EXPECT_EQ(info.depth, 2);
+    ASSERT_GT(slowDepth, 0);
+    EXPECT_EQ(reports, slowDepth);
+    EXPECT_EQ(info.depth, slowDepth);
     EXPECT_EQ(info.bestMove, last.bestMove);
     EXPECT_EQ(info.score, last.score);
     EXPECT_EQ(info.pv, last.pv);
@@ -295,7 +303,7 @@ TEST_F(SearchTest, HardLimitAbandonsTheRunningDepth) {
 
     TTEntry entry;  // The abandoned root left the cache alone
     ASSERT_TRUE(tt.probe(Zobrist::computeHash(board), entry));
-    EXPECT_EQ(entry.depth, 2);
+    EXPECT_EQ(entry.depth, slowDepth);
 }
 
 // Every queen can take several others, so depth 1 alone takes millions of nodes
@@ -631,4 +639,131 @@ TEST_F(SearchTest, KillersAreQuietMoves) {
             }
         }
     }
+}
+
+// -----------------------------------------------------------------------------
+// Zero windows, re-searches and aspiration windows leave a sound result
+// -----------------------------------------------------------------------------
+TEST_F(SearchTest, PvAndScoreStaySoundOverManyPositions) {
+    for (const char* fen : kBenchPositions) {
+        Board board;
+        ASSERT_TRUE(board.setFen(fen)) << fen;
+        const Board root = board;
+        tt.clear();
+        const SearchInfo result = Search(tt).think(board, 7, {}, 0, [&](const SearchInfo& info) {
+            expectPlayablePv(root, info);
+            EXPECT_LE(std::abs(info.score), Score::MATE) << fen << " depth " << info.depth;
+        });
+        EXPECT_GT(result.depth, 0) << fen;
+    }
+}
+
+// Each distance was verified by exhaustive search
+TEST_F(SearchTest, FindsShortestMatesWithinReasonableDepth) {
+    struct Case {
+        const char* fen;
+        int moves;
+    };
+    const Case cases[] = {
+        {"7k/8/5K2/8/8/8/8/6R1 w - - 0 1", 2},
+        {"r1bq2r1/b4pk1/p1pp1p2/1p2pP2/1P2P1PB/3P4/1PPQ2P1/R3K2R w KQ - 0 1", 2},
+        {"k7/8/2K5/8/8/8/8/7R w - - 0 1", 2},
+        {"r1b3kr/ppp1Bp1p/1b6/n2P4/2p3q1/2Q2N2/P4PPP/RN2R1K1 w - - 1 1", 3},
+        {"r5rk/5p1p/5R2/4B3/8/8/7P/7K w - - 0 1", 3},
+        {"2k5/8/8/3K4/8/8/8/7R w - - 0 1", 3},
+        {"r1bqr3/ppp1B1kp/1b4p1/n2B4/3PQ1P1/2P5/P4P2/RN4K1 w - - 1 1", 4},
+        {"2k4r/1r1q2pp/QBp2p2/1p6/8/8/P4PPP/2R3K1 w - - 1 1", 4},
+        {"5k2/8/8/8/3K4/8/8/Q7 w - - 0 1", 4},
+    };
+    for (const Case& c : cases) {
+        Board board;
+        ASSERT_TRUE(board.setFen(c.fen)) << c.fen;
+        tt.clear();
+        const SearchInfo info = Search(tt).think(board, 2 * c.moves + 4);
+        EXPECT_EQ(info.score, Score::mateIn(2 * c.moves - 1)) << c.fen;
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Quiet moves tried in vain before a cut-off lose history
+// -----------------------------------------------------------------------------
+TEST_F(SearchTest, HistoryMalusStaysWithinItsBound) {
+    int entry = 0;
+    for (int i = 0; i < 100'000; ++i) entry = Search::updatedHistory(entry, -400);
+    EXPECT_GE(entry, -Search::kMaxHistory);
+    EXPECT_LT(entry, -Search::kMaxHistory / 2);
+    EXPECT_GE(Search::updatedHistory(0, -1'000'000), -Search::kMaxHistory);
+}
+
+TEST_F(SearchTest, QuietMovesSearchedInVainLoseHistory) {
+    Board board;
+    ASSERT_TRUE(board.setFen(kKiwipete));
+    Search search(tt);
+    search.think(board, 6);
+
+    int negative = 0;
+    int positive = 0;
+    for (Colour c : {Colour::WHITE, Colour::BLACK}) {
+        for (int from = 0; from < 64; ++from) {
+            for (int to = 0; to < 64; ++to) {
+                const int score = search.historyScore(c, static_cast<Square>(from),
+                                                      static_cast<Square>(to));
+                negative += score < 0;
+                positive += score > 0;
+            }
+        }
+    }
+    EXPECT_GT(negative, 0);
+    EXPECT_GT(positive, 0);
+}
+
+// -----------------------------------------------------------------------------
+// Zugzwang: in pawn endings the right to pass would change the result
+// -----------------------------------------------------------------------------
+TEST_F(SearchTest, PawnEndingsKeepTheirResultDespiteZugzwang) {
+    struct Case {
+        const char* fen;
+        int lowest, highest;  // For the side to move
+    };
+    const Case cases[] = {
+        // Black must give way and the pawn queens
+        {"4k3/8/4K3/4P3/8/8/8/8 b - - 0 1", -Score::MATE, -500},
+        {"8/4k3/8/4K3/4P3/8/8/8 b - - 0 1", -Score::MATE, -500},
+        // With White to move instead, Black keeps the opposition and draws
+        {"8/4k3/8/4K3/4P3/8/8/8 w - - 0 1", -50, 300},
+        // Trebuchet: whoever moves loses the pawn and the game
+        {"8/8/8/2Kp4/3Pk3/8/8/8 w - - 0 1", -Score::MATE, -500},
+    };
+    for (const Case& c : cases) {
+        Board board;
+        ASSERT_TRUE(board.setFen(c.fen)) << c.fen;
+        tt.clear();
+        const SearchInfo info = Search(tt).think(board, 18);
+        EXPECT_GE(info.score, c.lowest) << c.fen;
+        EXPECT_LE(info.score, c.highest) << c.fen;
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Quiescence uses the transposition table
+// -----------------------------------------------------------------------------
+TEST_F(SearchTest, QuiescenceCachesItsResultsAtDepthZero) {
+    Board board;
+    board.setStartingPosition();
+    Search(tt).think(board, 1);
+    board.makeMove(Move(Square::SQ_B1, Square::SQ_C3));
+    TTEntry entry;
+    ASSERT_TRUE(tt.probe(board.key(), entry));
+    EXPECT_EQ(entry.depth, 0);
+}
+
+TEST_F(SearchTest, QuiescenceEntriesDoNotEvictSearches) {
+    const Key first = 1;
+    const Key second = first + tt.entryCount();  // The same slot
+    TTEntry entry;
+    tt.store(first, Move{}, 10, 5, TTFlag::EXACT);
+    tt.store(second, Move{}, 20, 0, TTFlag::EXACT);
+    EXPECT_TRUE(tt.probe(first, entry));
+    tt.store(second, Move{}, 20, 1, TTFlag::EXACT);
+    EXPECT_TRUE(tt.probe(second, entry));
 }

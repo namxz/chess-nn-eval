@@ -1,4 +1,5 @@
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -14,7 +15,10 @@ namespace NN {
 // =============================================================================
 
 bool Network::load(const std::string& path) {
-    std::ifstream file(path, std::ios::binary);
+    std::error_code ignored;
+    std::ifstream file;
+    // A directory can be opened too, but then throws when read
+    if (std::filesystem::is_regular_file(path, ignored)) file.open(path, std::ios::binary);
     if (!file.is_open()) {
         std::cerr << "[NN] Info: Could not open weights file at '" << path
                   << "'. Falling back to classical evaluation.\n";

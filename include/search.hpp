@@ -9,9 +9,9 @@
 
 #include "board.hpp"
 #include "move.hpp"
+#include "movegen.hpp"
+#include "network.hpp"
 #include "tt.hpp"
-
-namespace NN { class Network; }
 
 // -----------------------------------------------------------------------------
 // Score constants
@@ -92,6 +92,12 @@ public:
     SearchInfo think(Board& board, const SearchLimits& limits,
                      const std::vector<Key>& gameHistory = {}, const DepthCallback& onDepth = {});
 
+    // The evaluation the search would use for this position (side-to-move POV)
+    int staticEvaluation(const Board& board) {
+        accumulator_.computed = false;  // The weights may have changed since a search
+        return evaluate(board);
+    }
+
     // Forgets the move ordering statistics gathered by previous searches
     void clear();
 
@@ -113,6 +119,7 @@ public:
 private:
     TranspositionTable& tt_;
     const NN::Network* nn_{nullptr};
+    NN::Accumulator accumulator_{};  // Follows the positions being evaluated
     long long nodes_{0};
 
     // Search limits; 0 means none
@@ -125,6 +132,17 @@ private:
     bool outOfTime();
 
     int longestNullRun_{0};
+
+    int rootDepth_{0};  // Depth of the running iteration; limits the check extensions
+
+    // Deepest node of the main search; bounds the recursion and the per-ply arrays
+    static constexpr int kMaxPly = 128;
+
+    // Principal variations: row 'ply' holds the line found from that ply on. Fixed
+    // arrays, so that no node allocates
+    Move pv_[kMaxPly][SearchInfo::kMaxPvLength]{};
+    size_t pvLength_[kMaxPly]{};
+    void updatePv(Move m, int ply);
     
     // Position history (Zobrist keys) for repetition detection
     std::vector<Key> historyKeys_{};
@@ -136,11 +154,17 @@ private:
     // -------------------------------------------------------------------------
 
     // Killer moves: 2 quiet moves per ply that caused a beta cutoff
-    static constexpr int kMaxPly = 64;
     Move killers_[kMaxPly][2]{};
 
-    // History heuristic: [colour][from][to] — incremented on beta cutoffs
+    // History heuristic: [colour][from][to] — raised by a beta cutoff, lowered for the
+    // quiet moves that were tried before the one that cut
     int history_[2][64][64]{};
+
+    // Credits the quiet move that cut off and debits those searched in vain before it
+    void rewardQuietCutoff(Colour us, Move best, const MoveList& tried, int depth, int ply);
+
+    // Plies to take off a late quiet move; 'index' counts the moves before it
+    int lateMoveReduction(Colour us, Move m, size_t index, int depth, int ply, bool pvNode) const;
 
     // Scores a move for ordering (higher = search first)
     int scoreMove(const Board& board, const Move& m, const Move& ttMove, int ply) const;
@@ -155,8 +179,19 @@ private:
     // pliesLeft counts down from kMaxQuiescePly; at 0 the static evaluation stands
     int quiesce(Board& board, int alpha, int beta, int ply, int pliesLeft = kMaxQuiescePly);
 
-    // Core negamax alpha-beta with TT
+    // Principal variation search: negamax alpha-beta with TT, where every move after the
+    // first only has to be shown not to beat it
     // nullRun counts the null moves played in a row to reach this node
-    int alphaBeta(Board& board, int depth, int alpha, int beta, int ply,
-                  std::vector<Move>& pv, int nullRun = 0);
+    int alphaBeta(Board& board, int depth, int alpha, int beta, int ply, int nullRun = 0);
+
+    // Passes the turn: true if the opponent, moving twice, still cannot stay below beta
+    bool nullMoveCutsOff(const Board& board, int depth, int beta, int reduction, int ply,
+                         int nullRun);
+
+    // Searches the position after one move, 'reduction' plies shallower at first
+    int searchMove(Board& child, int depth, int alpha, int beta, int ply, int reduction,
+                   bool isFirst);
+
+    // One iteration at the root, in a window around the score of the previous one
+    int aspirationSearch(Board& board, int depth, int previous);
 };

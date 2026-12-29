@@ -96,6 +96,10 @@ inline Bitboard queenAttacks(Square s, Bitboard occupied) {
     return bishopAttacks(s, occupied) | rookAttacks(s, occupied);
 }
 
+// Pieces of 'attacker' that attack 's' when sliders are blocked by 'occupied'. A piece
+// left out of 'occupied' is still reported
+Bitboard attackersTo(const Board& board, Square s, Colour attacker, Bitboard occupied);
+
 bool isSquareAttacked(const Board& board, Square s, Colour attacker);
 // Same, with sliders blocked by 'occupied' instead of the pieces on the board
 bool isSquareAttacked(const Board& board, Square s, Colour attacker, Bitboard occupied);

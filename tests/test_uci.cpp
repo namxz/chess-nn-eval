@@ -2,6 +2,9 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <limits>
 #include <sstream>
 #include <string>
@@ -264,4 +267,52 @@ TEST(UCITest, HugeClockDoesNotOverflow) {
                                 "go wtime 9223372036854775807 btime 9223372036854775807 "
                                 "winc 9223372036854775807 binc 9223372036854775807");
     EXPECT_TRUE(has(out, "info depth 64 ")) << out;  // No limit wrapped around to "now"
+}
+
+// -----------------------------------------------------------------------------
+// EvalFile option and eval command
+// -----------------------------------------------------------------------------
+TEST(UCITest, EvalFileLoadsAndKeepsTheOldNetworkOnFailure) {
+    const std::string good = "test eval file.bin";  // Paths may contain spaces
+    const std::string bad = "test_eval_bad.bin";
+    {
+        std::vector<char> bytes(NN::WEIGHTS_FILE_SIZE, 0);
+        const uint32_t header[2] = {NN::MAGIC_HEADER, NN::WEIGHTS_VERSION};
+        const float bias = 42.0f;
+        std::memcpy(bytes.data(), header, sizeof(header));
+        std::memcpy(bytes.data() + bytes.size() - sizeof(bias), &bias, sizeof(bias));
+        std::ofstream(good, std::ios::binary).write(bytes.data(), bytes.size());
+        std::ofstream(bad, std::ios::binary).write(bytes.data(), bytes.size() - 1);
+    }
+
+    UCI uci;
+    auto run = [&uci](const std::string& command) {
+        std::ostringstream out;
+        uci.processCommand(command, out);
+        return out.str();
+    };
+    EXPECT_NE(run("uci").find("option name EvalFile type string default weights.bin\n"),
+              std::string::npos);
+
+    // Classical evaluation, side to move's view: White is a queen up
+    run("position fen 4k3/8/8/8/8/8/8/3QK3 b - - 0 1");
+    const std::string classical = run("eval");
+    EXPECT_EQ(classical.rfind("eval -", 0), 0u) << classical;
+    EXPECT_NE(run("setoption name EvalFile value no_such_file.bin").find("info string "),
+              std::string::npos);
+    EXPECT_EQ(run("eval"), classical);
+
+    EXPECT_EQ(run("setoption name evalFILE value " + good + " "), "");
+    EXPECT_EQ(run("eval"), "eval 42\n");
+
+    for (const std::string& path : {bad, std::string("no_such_file.bin"), std::string(),
+                                    std::string(".")}) {  // A directory opens, but reading throws
+        EXPECT_NE(run("setoption name EvalFile value " + path).find("info string "),
+                  std::string::npos)
+            << path;
+        EXPECT_EQ(run("eval"), "eval 42\n") << path;
+    }
+
+    std::filesystem::remove(good);
+    std::filesystem::remove(bad);
 }

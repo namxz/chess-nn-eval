@@ -3,8 +3,11 @@
 #include <array>
 #include <algorithm>
 #include <chrono>
+#include <cmath>
+#include <optional>
 
 #include "../include/movegen.hpp"
+#include "../include/see.hpp"
 #include "../include/zobrist.hpp"
 #include "../include/network.hpp"
 
@@ -115,7 +118,7 @@ int scoreSide(const Board& board, Colour c) {
 int Search::evaluate(const Board& board) {
     // If a neural network is loaded, use it for positional evaluation
     if (nn_ && nn_->isLoaded()) {
-        return nn_->evaluate(board);
+        return nn_->evaluate(board, accumulator_);
     }
     // Classical fallback: Material + Piece-Square Tables
     int score = scoreSide(board, Colour::WHITE) - scoreSide(board, Colour::BLACK);
@@ -184,6 +187,16 @@ int scoreFromTT(int score, int ply) {
     return score > 0 ? score - ply : score + ply;
 }
 
+// The cached score, if its bound settles a node with this window
+std::optional<int> ttCutoff(const TTEntry& entry, int alpha, int beta, int ply) {
+    const int score = scoreFromTT(entry.score, ply);
+    if (entry.flag == TTFlag::EXACT || (entry.flag == TTFlag::LOWERBOUND && score >= beta) ||
+        (entry.flag == TTFlag::UPPERBOUND && score <= alpha)) {
+        return score;
+    }
+    return std::nullopt;
+}
+
 }  // namespace
 
 // =============================================================================
@@ -195,6 +208,9 @@ namespace {
 // MVV-LVA lookup: index by PieceType (0=Pawn … 5=King)
 constexpr int kMvvLvaVictim[6]   = { 100, 200, 300, 400, 500, 600 };
 constexpr int kMvvLvaAttacker[6] = {   1,   2,   3,   4,   5,   6 };
+
+constexpr int kCaptureScore = 1'000'000;
+constexpr int kLosingCaptureScore = -1'000'000;  // Below every quiet move
 
 // Stable insertion sort, best first. Unlike std::sort, equal scores keep their order,
 // so every compiler searches the same tree; each move is scored only once
@@ -237,8 +253,12 @@ int Search::scoreMove(const Board& board, const Move& m,
     // 1. TT move — always search first
     if (m == ttMove) return 10'000'000;
 
-    // 2. Captures and promotions — by MVV-LVA (Most Valuable Victim, Least Valuable Attacker)
-    if (m.isCapture() || m.isPromotion()) return 1'000'000 + tacticalScore(board, m);
+    // 2. Captures and promotions — by MVV-LVA (Most Valuable Victim, Least Valuable Attacker),
+    // unless the exchange loses material: those come last
+    if (m.isCapture() || m.isPromotion()) {
+        const int base = see(board, m, 0) ? kCaptureScore : kLosingCaptureScore;
+        return base + tacticalScore(board, m);
+    }
 
     // 3. Killer moves — quiet moves that caused cutoffs at this ply
     if (ply < kMaxPly) {
@@ -267,6 +287,20 @@ int Search::quiesce(Board& board, int alpha, int beta, int ply, int pliesLeft) {
     if (outOfTime()) return 0;  // Discarded by the caller
     if (ply > 0 && isDrawByRule(board)) return 0;
 
+    // Any cached search is at least as deep as this one. Same limits as in alphaBeta
+    TTEntry ttEntry;
+    if (tt_.probe(board.key(), ttEntry) && ply > 0 && board.halfmoveClock() < 90) {
+        if (const auto score = ttCutoff(ttEntry, alpha, beta, ply)) {
+            return std::clamp(*score, alpha, beta);
+        }
+    }
+    const int originalAlpha = alpha;
+    Move bestMove = ttEntry.bestMove;
+    auto save = [&](int score, TTFlag flag) {
+        tt_.store(board.key(), bestMove, scoreToTT(score, ply), 0, flag);
+        return score;
+    };
+
     MoveList moves;
     bool inCheck = isInCheck(board, board.sideToMove());
 
@@ -292,7 +326,7 @@ int Search::quiesce(Board& board, int alpha, int beta, int ply, int pliesLeft) {
     int standPat = 0;
     if (!inCheck) {
         standPat = evaluate(board);
-        if (standPat >= beta) return beta;
+        if (standPat >= beta) return save(beta, TTFlag::LOWERBOUND);
         if (standPat > alpha) alpha = standPat;
         if (pliesLeft <= 0) return alpha;
         generateCaptures(board, moves);
@@ -301,8 +335,12 @@ int Search::quiesce(Board& board, int alpha, int beta, int ply, int pliesLeft) {
     // The margin is in units of material, which a network's output need not follow
     bool deltaPruning = !inCheck && !(nn_ && nn_->isLoaded());
 
-    orderMoves(moves, [&](const Move& m) { return tacticalScore(board, m); });
+    orderMoves(moves, [&](const Move& m) {
+        return m == ttEntry.bestMove ? kCaptureScore * 2 : tacticalScore(board, m);
+    });
     for (const Move& m : moves) {
+        if (!inCheck && !see(board, m, 0)) continue;  // Losing captures are not tried
+
         Board copy = board;
         copy.makeMove(m);
 
@@ -317,25 +355,192 @@ int Search::quiesce(Board& board, int alpha, int beta, int ply, int pliesLeft) {
 
         int score = -quiesce(copy, -beta, -alpha, ply + 1, pliesLeft - 1);
         if (aborted_) return 0;
-        if (score >= beta) return beta;
-        if (score > alpha) alpha = score;
+        if (score > alpha) {
+            alpha = score;
+            bestMove = m;
+        }
+        if (score >= beta) return save(beta, TTFlag::LOWERBOUND);
     }
-    return alpha;
+    return save(alpha, alpha > originalAlpha ? TTFlag::EXACT : TTFlag::UPPERBOUND);
+}
+
+// =============================================================================
+// Principal variation
+// =============================================================================
+
+void Search::updatePv(Move m, int ply) {
+    const size_t tail = std::min(pvLength_[ply + 1], SearchInfo::kMaxPvLength - 1);
+    pv_[ply][0] = m;
+    std::copy_n(pv_[ply + 1], tail, pv_[ply] + 1);
+    pvLength_[ply] = tail + 1;
+}
+
+// =============================================================================
+// searchMove() — zero window first, full window only for a new best move
+// =============================================================================
+
+int Search::searchMove(Board& child, int depth, int alpha, int beta, int ply, int reduction,
+                       bool isFirst) {
+    if (isFirst) return -alphaBeta(child, depth - 1, -beta, -alpha, ply + 1);
+
+    // Is the move better than the best so far? Ask cheaply, then at full depth
+    int score = -alphaBeta(child, depth - 1 - reduction, -alpha - 1, -alpha, ply + 1);
+    // An aborted search returns no score, so nothing may be re-searched on its account
+    if (!aborted_ && score > alpha && reduction > 0) {
+        score = -alphaBeta(child, depth - 1, -alpha - 1, -alpha, ply + 1);
+    }
+    // It is better but not a cut-off: its exact score is wanted
+    if (!aborted_ && score > alpha && score < beta) {
+        score = -alphaBeta(child, depth - 1, -beta, -alpha, ply + 1);
+    }
+    return score;
+}
+
+// =============================================================================
+// Late move reductions and history
+// =============================================================================
+
+namespace {
+
+constexpr int kLmrMinDepth = 3;
+constexpr size_t kLmrMinMove = 3;  // The first moves are searched in full
+constexpr double kLmrBase = 0.75;
+constexpr double kLmrDivisor = 2.25;
+constexpr int kLmrHistoryDivisor = Search::kMaxHistory / 2;  // History shifts it by up to 2
+
+// Reduction by depth and move number: the deeper and later, the less it is worth
+const auto kReductions = [] {
+    std::array<std::array<int, 64>, 64> table{};
+    for (size_t depth = 1; depth < 64; ++depth) {
+        for (size_t move = 1; move < 64; ++move) {
+            table[depth][move] = static_cast<int>(
+                kLmrBase + std::log(static_cast<double>(depth)) *
+                               std::log(static_cast<double>(move)) / kLmrDivisor);
+        }
+    }
+    return table;
+}();
+
+}  // namespace
+
+int Search::lateMoveReduction(Colour us, Move m, size_t index, int depth, int ply,
+                              bool pvNode) const {
+    if (depth < kLmrMinDepth || index < kLmrMinMove || m.isCapture() || m.isPromotion()) return 0;
+
+    int reduction = kReductions[static_cast<size_t>(std::min(depth, 63))]
+                               [std::min(index + 1, size_t{63})];
+    if (pvNode) --reduction;
+    if (m == killers_[ply][0] || m == killers_[ply][1]) --reduction;
+    reduction -= historyScore(us, m.from(), m.to()) / kLmrHistoryDivisor;
+
+    // The reduced search keeps at least one ply: never straight into quiescence
+    return std::clamp(reduction, 0, depth - 2);
+}
+
+void Search::rewardQuietCutoff(Colour us, Move best, const MoveList& tried, int depth, int ply) {
+    // Shift killers: new killer -> slot 0, old 0 -> slot 1
+    killers_[ply][1] = killers_[ply][0];
+    killers_[ply][0] = best;
+
+    const int bonus = depth * depth;  // Reward deeper cutoffs more
+    auto update = [&](Move m, int change) {
+        int& entry = history_[static_cast<int>(us)][static_cast<int>(m.from())]
+                             [static_cast<int>(m.to())];
+        entry = updatedHistory(entry, change);
+    };
+    update(best, bonus);
+    for (const Move& m : tried) update(m, -bonus);
+}
+
+// =============================================================================
+// Pruning at shallow depth: only in zero-window nodes, out of check, away from mates
+// =============================================================================
+
+namespace {
+
+constexpr int kIirDepth = 4;
+
+// Reverse futility: this far above beta, the opponent will not catch up
+constexpr int kRfpMaxDepth = 6;
+constexpr int kRfpMargin = 80;  // Per ply left
+
+constexpr int kNullMinDepth = 3;
+constexpr int kNullBaseReduction = 3;
+constexpr int kNullDepthDivisor = 4;    // One ply more per this much depth
+constexpr int kNullEvalDivisor = 200;   // One ply more per this much above beta,
+constexpr int kNullMaxEvalReduction = 3;  // up to this
+
+// Futility: this far below alpha, a quiet move will not make up the difference
+constexpr int kFutilityMaxDepth = 4;
+constexpr int kFutilityBase = 100;
+constexpr int kFutilityMargin = 100;  // Per ply left
+
+// Late move pruning: with good ordering, the best move is among the first
+constexpr int kLmpMaxDepth = 6;
+constexpr int kLmpBase = 3;  // Plus depth squared
+
+bool isHopelessQuiet(int depth, size_t index, int staticEval, int alpha) {
+    const bool late = depth <= kLmpMaxDepth &&
+                      index >= static_cast<size_t>(kLmpBase + depth * depth);
+    const bool futile = depth <= kFutilityMaxDepth &&
+                        staticEval + kFutilityBase + kFutilityMargin * depth <= alpha;
+    return late || futile;
+}
+
+// Exchanges losing more than this per ply left are not worth searching
+constexpr int kSeeMaxDepth = 6;
+constexpr int kSeeCaptureMargin = 100;
+constexpr int kSeeQuietMargin = 60;
+
+bool isPrunableMove(const Board& board, Move m, int depth, size_t index, int staticEval,
+                    int alpha) {
+    const bool isQuiet = !m.isCapture() && !m.isPromotion();
+    if (isQuiet && isHopelessQuiet(depth, index, staticEval, alpha)) return true;
+
+    const int margin = isQuiet ? kSeeQuietMargin : kSeeCaptureMargin;
+    return depth <= kSeeMaxDepth && !see(board, m, -margin * depth);
+}
+
+// Without pieces, having to move is often what loses (zugzwang)
+bool hasPieces(const Board& board, Colour c) {
+    return board.pieces(c) & ~(board.pieces(c, PieceType::PAWN) | board.pieces(c, PieceType::KING));
+}
+
+}  // namespace
+
+bool Search::nullMoveCutsOff(const Board& board, int depth, int beta, int reduction, int ply,
+                             int nullRun) {
+    Board nullBoard = board;
+    nullBoard.flipSideToMove();
+
+    longestNullRun_ = std::max(longestNullRun_, nullRun + 1);
+    const size_t repetitionStart = repetitionStart_;
+    repetitionStart_ = historyKeys_.size();
+    const int score = -alphaBeta(nullBoard, depth - 1 - reduction, -beta, -beta + 1, ply + 1,
+                                 nullRun + 1);
+    repetitionStart_ = repetitionStart;
+    return !aborted_ && score >= beta;
 }
 
 // =============================================================================
 // alphaBeta() — core minimax search with alpha-beta pruning and TT
 // =============================================================================
 
-int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply,
-                      std::vector<Move>& pv, int nullRun) {
+int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply, int nullRun) {
     ++nodes_;
+    pvLength_[ply] = 0;
     if (outOfTime()) return 0;  // Discarded by the caller
 
     // Draws come before the horizon, and before the TT, whose key has neither clock nor
     // history. A position seen earlier in the game or higher in the tree scores as one
     if (ply > 0 && (isDrawByRule(board) || isRepetition(board))) return 0;
+    // Check extension: a forced reply costs little and must not end at the horizon. No
+    // line is extended beyond twice the depth asked for
+    const bool inCheck = isInCheck(board, board.sideToMove());
+    if (inCheck && ply > 0 && ply < 2 * rootDepth_) ++depth;
+
     if (depth <= 0) return quiesce(board, alpha, beta, ply);
+    if (ply >= kMaxPly - 1) return evaluate(board);
     Key hash = board.key();
 
     // TT probe; the cached move always serves for ordering. No score cut-off at the root,
@@ -344,105 +549,69 @@ int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply,
     TTEntry ttEntry;
     if (tt_.probe(hash, ttEntry) && ply > 0 && board.halfmoveClock() < 90 &&
         ttEntry.depth >= depth) {
-        int ttScore = scoreFromTT(ttEntry.score, ply);
-        if (ttEntry.flag == TTFlag::EXACT) {
-            return ttScore;
-        } else if (ttEntry.flag == TTFlag::LOWERBOUND && ttScore >= beta) {
-            return ttScore;
-        } else if (ttEntry.flag == TTFlag::UPPERBOUND && ttScore <= alpha) {
-            return ttScore;
-        }
+        if (const auto score = ttCutoff(ttEntry, alpha, beta, ply)) return *score;
     }
 
-    // -------------------------------------------------------------------------
-    // Null Move Pruning
-    // Reduction R=3: search at depth - 1 - 3 after the null move.
-    // Conditions: not in check, not at root (ply > 0), depth >= 4,
-    //             and the side to move has at least one non-pawn piece
-    //             (avoid zugzwang in pawn endgames). Never right after another
-    //             null move: two passes only repeat the position at a lower depth.
-    // -------------------------------------------------------------------------
-    constexpr int R = 3;
-    bool inCheck = isInCheck(board, board.sideToMove());
+    // Internal iterative reduction: without a cached move the ordering is poor, so look
+    // less deeply now; a later visit has one
+    if (ply > 0 && depth >= kIirDepth && ttEntry.bestMove.isNull()) --depth;
 
-    if (!inCheck && ply > 0 && depth >= 4 && nullRun == 0) {
-        Colour us = board.sideToMove();
-        Bitboard nonPawnPieces = board.pieces(us, PieceType::KNIGHT)
-                               | board.pieces(us, PieceType::BISHOP)
-                               | board.pieces(us, PieceType::ROOK)
-                               | board.pieces(us, PieceType::QUEEN);
+    const bool pvNode = beta - alpha > 1;
+    const Colour us = board.sideToMove();
+    const bool prunable = !pvNode && !inCheck && !Score::isMateScore(alpha) &&
+                          !Score::isMateScore(beta);
+    const int staticEval = prunable ? evaluate(board) : 0;
 
-        if (nonPawnPieces) {
-            Board nullBoard = board;
-            nullBoard.flipSideToMove(); // Pass the turn to opponent
+    // Reverse futility pruning
+    if (prunable && depth <= kRfpMaxDepth && staticEval - kRfpMargin * depth >= beta) {
+        return staticEval - kRfpMargin * depth;
+    }
 
-            std::vector<Move> nullPv;
-            longestNullRun_ = std::max(longestNullRun_, nullRun + 1);
-            const size_t repetitionStart = repetitionStart_;
-            repetitionStart_ = historyKeys_.size();
-            int nullScore = -alphaBeta(nullBoard, depth - 1 - R, -beta, -beta + 1,
-                                       ply + 1, nullPv, nullRun + 1);
-            repetitionStart_ = repetitionStart;
-            if (aborted_) return 0;
-
-            if (nullScore >= beta) {
-                return beta; // Null move cutoff: position is too good, prune!
-            }
-        }
+    // Null move pruning. Never right after another null move: two passes only repeat the
+    // position at a lower depth
+    if (prunable && nullRun == 0 && depth >= kNullMinDepth && staticEval >= beta &&
+        hasPieces(board, us)) {
+        const int reduction =
+            kNullBaseReduction + depth / kNullDepthDivisor +
+            std::min((staticEval - beta) / kNullEvalDivisor, kNullMaxEvalReduction);
+        if (nullMoveCutsOff(board, depth, beta, reduction, ply, nullRun)) return beta;
+        if (aborted_) return 0;
     }
 
     MoveList moves;
     generateLegalMoves(board, moves);
 
-    // Move Ordering: if the Transposition Table has a best move for this position,
+    // Move ordering: the cached move first
     Move ttMove = ttEntry.bestMove;
     orderMoves(moves, [&](const Move& m) { return scoreMove(board, m, ttMove, ply); });
 
-
-    // Checkmate or stalemate detection
-    if (moves.size() == 0) {
-        if (isInCheck(board, board.sideToMove())) {
-            return Score::matedIn(ply);
-        }
-        return 0;  // Stalemate
-    }
+    if (moves.empty()) return inCheck ? Score::matedIn(ply) : 0;  // Mate or stalemate
 
     int bestScore = -Score::INF;
     Move bestMove = moves[0];
     TTFlag flag = TTFlag::UPPERBOUND;
 
+    MoveList quietsTried;
+
     for (size_t i = 0; i < moves.size(); ++i) {
         Board copy = board;
         copy.makeMove(moves[i]);
+
+        // Only once a move that avoids mate has been searched, so that no node returns
+        // -INF or a mate that the skipped moves would have escaped. Checks are kept
+        const bool isQuiet = !moves[i].isCapture() && !moves[i].isPromotion();
+        if (prunable && bestScore > -Score::MATE_BOUND &&
+            isPrunableMove(board, moves[i], depth, i, staticEval, alpha) &&
+            !isInCheck(copy, copy.sideToMove())) {
+            continue;
+        }
         historyKeys_.push_back(hash);
 
-        std::vector<Move> childPv;
-        int score;
+        // Evasions are never reduced
+        const int reduction =
+            inCheck ? 0 : lateMoveReduction(us, moves[i], i, depth, ply, pvNode);
 
-        // Late Move Reductions (LMR):
-        // For quiet, non-killer moves searched after the 3rd move, try a
-        // reduced-depth search first. Only re-search at full depth if it
-        // raises alpha (i.e. the move turns out to be surprisingly good).
-        bool isCapture = moves[i].isCapture();
-        bool isKiller  = (ply < kMaxPly) &&
-                         (moves[i] == killers_[ply][0] || moves[i] == killers_[ply][1]);
-        bool lmrEligible = (i >= 3) && (depth >= 3) && !inCheck &&
-                           !isCapture && !isKiller && !moves[i].isPromotion();
-
-        if (lmrEligible) {
-            // Reduced search (depth - 1 - reduction)
-            int reduction = 1 + (i >= 6 ? 1 : 0); // Reduce more for very late moves
-            score = -alphaBeta(copy, depth - 1 - reduction, -alpha - 1, -alpha,
-                               ply + 1, childPv);
-
-            // If it beats alpha, re-search at full depth with full window
-            if (!aborted_ && score > alpha) {
-                childPv.clear();
-                score = -alphaBeta(copy, depth - 1, -beta, -alpha, ply + 1, childPv);
-            }
-        } else {
-            score = -alphaBeta(copy, depth - 1, -beta, -alpha, ply + 1, childPv);
-        }
+        int score = searchMove(copy, depth, alpha, beta, ply, reduction, i == 0);
         historyKeys_.pop_back();
         if (aborted_) return 0;  // An unfinished score must not reach the TT or history
         if (score > bestScore) {
@@ -455,31 +624,22 @@ int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply,
             flag = TTFlag::EXACT;
             if (ply == 0) rootScore_ = score;
 
-            // Update Principal Variation (PV)
-            pv.clear();
-            pv.push_back(moves[i]);
-            pv.insert(pv.end(), childPv.begin(), childPv.end());
+            updatePv(moves[i], ply);
         }
 
         if (alpha >= beta) {
             flag = TTFlag::LOWERBOUND;
             // Update killer and history tables for quiet moves
-            if (!moves[i].isCapture() && !moves[i].isPromotion()) {
-                // Shift killers: new killer -> slot 0, old 0 -> slot 1
-                if (ply < kMaxPly) {
-                    killers_[ply][1] = killers_[ply][0];
-                    killers_[ply][0] = moves[i];
-                }
-                // Increment history for this from->to pair
-                int colour = (board.sideToMove() == Colour::WHITE) ? 0 : 1;
-                int depthBonus = depth * depth; // Reward deeper cutoffs more
-                int& entry = history_[colour][static_cast<int>(moves[i].from())]
-                                     [static_cast<int>(moves[i].to())];
-                entry = updatedHistory(entry, depthBonus);
+            if (isQuiet) {
+                rewardQuietCutoff(us, moves[i], quietsTried, depth, ply);
             }
             break;
         }
+        if (isQuiet) quietsTried.push_back(moves[i]);
     }
+
+    // Failing low, no move proved best: keep the one that was, for the re-search
+    if (flag == TTFlag::UPPERBOUND && !ttMove.isNull()) bestMove = ttMove;
 
     // TT store: key, bestMove, score, depth, flag
     tt_.store(hash, bestMove, scoreToTT(bestScore, ply), depth, flag);
@@ -536,6 +696,41 @@ std::vector<Move> rootPv(const Board& root, const std::vector<Move>& line, Move 
 }  // namespace
 
 // =============================================================================
+// aspirationSearch() — the score rarely moves far between depths
+// =============================================================================
+
+namespace {
+
+constexpr int kAspirationDepth = 4;    // Earlier scores jump too much to predict
+constexpr int kAspirationWindow = 25;  // Either side of the previous score, then doubled
+constexpr int kAspirationLimit = 400;  // Wider than this, a bound is given up
+
+}  // namespace
+
+int Search::aspirationSearch(Board& board, int depth, int previous) {
+    int alpha = -Score::INF;
+    int beta = Score::INF;
+    int window = kAspirationWindow;
+    if (depth >= kAspirationDepth && !Score::isMateScore(previous)) {
+        alpha = previous - window;
+        beta = previous + window;
+    }
+
+    while (true) {
+        int score = alphaBeta(board, depth, alpha, beta, 0);
+        if (aborted_ || (score > alpha && score < beta)) return score;
+
+        window *= 2;
+        const bool giveUp = window > kAspirationLimit || Score::isMateScore(score);
+        if (score <= alpha) {
+            alpha = giveUp ? -Score::INF : score - window;
+        } else {
+            beta = giveUp ? Score::INF : score + window;
+        }
+    }
+}
+
+// =============================================================================
 // think() — Iterative deepening search up to maxDepth
 // =============================================================================
 
@@ -551,15 +746,17 @@ SearchInfo Search::think(Board& board, const SearchLimits& limits,
     hardMs_ = limits.hardMs;
     nodeLimit_ = limits.nodes;
     longestNullRun_ = 0;
-    historyKeys_ = gameHistory;
+    historyKeys_.reserve(gameHistory.size() + kMaxPly);  // The line grows without reallocating
+    historyKeys_.assign(gameHistory.begin(), gameHistory.end());
     repetitionStart_ = 0;
     // The line pushes the root itself; twice in the list would shift the side to move
     if (!historyKeys_.empty() && historyKeys_.back() == board.key()) historyKeys_.pop_back();
+    accumulator_.computed = false;  // The weights may have changed since the last search
 
     // Old statistics fade, and killers belong to the plies of the previous root
     for (auto& byFrom : history_) {
         for (auto& byTo : byFrom) {
-            for (int& score : byTo) score /= 2;
+            for (int& score : byTo) score >>= 1;  // Floor: a sum of either sign halves
         }
     }
     for (auto& plyKillers : killers_) {
@@ -572,12 +769,13 @@ SearchInfo Search::think(Board& board, const SearchLimits& limits,
 
     if (limits.softMs > 0 || limits.hardMs > 0) startTime_ = std::chrono::steady_clock::now();
 
-    std::vector<Move> pv;
+    std::vector<Move> pv;  // The root line of the last depth, finished or not
 
     // Iterative deepening: search depth 1, then depth 2, up to maxDepth
     for (int depth = 1; depth <= limits.depth; ++depth) {
-        pv.clear();
-        int score = alphaBeta(board, depth, -Score::INF, Score::INF, 0, pv);
+        rootDepth_ = depth;
+        int score = aspirationSearch(board, depth, info.score);
+        pv.assign(pv_[0], pv_[0] + pvLength_[0]);
         if (aborted_) break;  // The result stays that of the last finished depth
 
         info.depth = depth;

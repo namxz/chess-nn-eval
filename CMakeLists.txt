@@ -19,6 +19,7 @@ add_library(chess_core STATIC
     src/movegen.cpp
     src/zobrist.cpp
     src/search.cpp
+    src/see.cpp
     src/evaluate.cpp
     src/engine_session.cpp
     src/nn/network.cpp
@@ -35,12 +36,13 @@ if (EMSCRIPTEN)
 
     add_executable(chess_wasm src/engine_api.cpp)
     target_link_libraries(chess_wasm PRIVATE chess_core)
-    target_compile_options(chess_core PRIVATE -O3)
+    # SIMD for the network's integer loops; every current browser supports it
+    target_compile_options(chess_core PRIVATE -O3 -msimd128)
     target_compile_options(chess_wasm PRIVATE -O3)
 
-    # STACK_SIZE: the deepest line is 64 alphaBeta + 12 quiesce frames. Measured use is
-    # 42 KB at depth 12 (about 1.8 KB per ply), so a full line needs roughly 140 KB: too
-    # much for the 64 KB default. 1 MB leaves about 7x headroom
+    # STACK_SIZE: the deepest line is 127 alphaBeta + 12 quiesce frames. A frame holds two
+    # move lists and their scores, so allow 3 KB per ply: a full line needs some 400 KB,
+    # far beyond the 64 KB default. 1 MB leaves over 2x headroom
     target_link_options(chess_wasm PRIVATE
         -O3
         --no-entry
@@ -97,6 +99,7 @@ if (BUILD_TESTS)
         tests/test_board.cpp
         tests/test_movegen.cpp
         tests/test_search.cpp
+        tests/test_see.cpp
         tests/test_nn.cpp
         tests/test_uci.cpp
         tests/test_bench.cpp

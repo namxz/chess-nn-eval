@@ -17,13 +17,13 @@ namespace {
 constexpr size_t L1_WEIGHTS = 0;
 constexpr size_t L1_BIASES = NN::INPUT_FEATURES * NN::HIDDEN_NEURONS;
 constexpr size_t L2_WEIGHTS = L1_BIASES + NN::HIDDEN_NEURONS;
-constexpr size_t L2_BIAS = L2_WEIGHTS + NN::HIDDEN_NEURONS;
+constexpr size_t L2_BIAS = L2_WEIGHTS + NN::L2_INPUTS;
 
 void setWeight(std::vector<unsigned char>& bytes, size_t index, float value) {
     std::memcpy(bytes.data() + 2 * sizeof(uint32_t) + index * sizeof(float), &value, sizeof(value));
 }
 
-// Synthetic weights that evaluate every position to 'bias' (White's point of view)
+// Synthetic weights that evaluate every position to 'bias' (side to move's view)
 std::vector<unsigned char> makeWeights(float bias) {
     std::vector<unsigned char> bytes(NN::WEIGHTS_FILE_SIZE, 0);
     const uint32_t header[2] = {NN::MAGIC_HEADER, NN::WEIGHTS_VERSION};
@@ -263,21 +263,32 @@ TEST_F(EngineSessionTest, RejectsInvalidWeightsAndKeepsPreviousOnes) {
 }
 
 TEST_F(EngineSessionTest, ReadsEachWeightSectionFromItsOffset) {
+    // Values that quantise exactly: k / 255 in layer 1 becomes k, and 6.25 cp
+    // per unit of layer 2 becomes m
     constexpr size_t kingE1 = NN::featureIndex(Piece::W_KING, Square::SQ_E1);
     auto bytes = makeWeights(1000.0f);
-    setWeight(bytes, L1_WEIGHTS + kingE1 * NN::HIDDEN_NEURONS + 3, 2.0f);
-    setWeight(bytes, L1_BIASES + 3, 5.0f);
-    setWeight(bytes, L1_BIASES + 7, 11.0f);
-    setWeight(bytes, L2_WEIGHTS + 3, 10.0f);
-    setWeight(bytes, L2_WEIGHTS + 7, 100.0f);
+    setWeight(bytes, L1_WEIGHTS + kingE1 * NN::HIDDEN_NEURONS + 3, 20.0f / 255);
+    setWeight(bytes, L1_BIASES + 3, 30.0f / 255);
+    setWeight(bytes, L1_BIASES + 7, 100.0f / 255);
+    setWeight(bytes, L2_WEIGHTS + 3, 6.25f * 10);
+    setWeight(bytes, L2_WEIGHTS + 7, 6.25f * 100);
+    setWeight(bytes, L2_WEIGHTS + NN::HIDDEN_NEURONS + 3, 6.25f * -50);
     ASSERT_TRUE(session.loadWeights(bytes.data(), bytes.size()));
 
-    // (2 + 5) * 10 + 11 * 100 + 1000; swapping the two 128-float sections gives 2160
-    EXPECT_EQ(session.network().evaluate(session.board()), 2170);
+    // b2 = 1000 * 16320 / 400 = 40800; score = (Σ v*v*w2 / 255 + b2) * 400 / 16320.
+    // Only White has its king on "e1" (Black's d8 is d1 in its own view), so with
+    // White to move: (50² * 10 + 100² * 100 - 30² * 50) / 255 = 3843
+    ASSERT_TRUE(session.setPosition("3k4/8/8/8/8/8/8/4K3 w - - 0 1"));
+    EXPECT_EQ(session.network().evaluate(session.board()), 1094);
 
-    // Without a king on e1: 5 * 10 + 11 * 100 + 1000
-    ASSERT_TRUE(session.setPosition("4k3/8/8/8/8/8/8/3K4 w - - 0 1"));
-    EXPECT_EQ(session.network().evaluate(session.board()), 2150);
+    // Black to move: its own accumulator comes first:
+    // (30² * 10 + 100² * 100 - 50² * 50) / 255 = 3466
+    ASSERT_TRUE(session.setPosition("3k4/8/8/8/8/8/8/4K3 b - - 0 1"));
+    EXPECT_EQ(session.network().evaluate(session.board()), 1084);
+
+    // Without that king: (30² * 10 + 100² * 100 - 30² * 50) / 255 = 3780
+    ASSERT_TRUE(session.setPosition("3k4/8/8/8/8/8/8/3K4 w - - 0 1"));
+    EXPECT_EQ(session.network().evaluate(session.board()), 1092);
 }
 
 TEST_F(EngineSessionTest, RejectsNonFiniteWeights) {
@@ -308,7 +319,7 @@ TEST_F(EngineSessionTest, ClampsExtremeEvaluationsBelowMate) {
     EXPECT_EQ(evaluateStart(makeWeights(1e30f)), Score::MATE_BOUND - 1);
     EXPECT_EQ(evaluateStart(makeWeights(-1e30f)), -(Score::MATE_BOUND - 1));
 
-    // Finite weights whose products overflow to infinity, then to inf - inf = NaN
+    // Finite weights far beyond the integer range, then two that cancel out
     auto bytes = makeWeights(0.0f);
     setWeight(bytes, L1_BIASES, 3e38f);
     setWeight(bytes, L2_WEIGHTS, 3e38f);
@@ -321,17 +332,18 @@ TEST_F(EngineSessionTest, ClampsExtremeEvaluationsBelowMate) {
 TEST_F(EngineSessionTest, ChangingWeightsDiscardsCachedScores) {
     const auto first = makeWeights(42.0f);
     ASSERT_TRUE(session.loadWeights(first.data(), first.size()));
-    EXPECT_EQ(session.search(3).score, 42);
+    // Every leaf scores the bias for its own side to move, and depth 3 is odd
+    EXPECT_EQ(session.search(3).score, -42);
 
     const auto second = makeWeights(7.0f);
     ASSERT_TRUE(session.loadWeights(second.data(), second.size()));
-    EXPECT_EQ(session.search(3).score, 7);
+    EXPECT_EQ(session.search(3).score, -7);
 
     NN::Network third;
     const auto bytes = makeWeights(-5.0f);
     ASSERT_EQ(third.loadFromMemory(bytes.data(), bytes.size()), NN::LoadResult::OK);
     ASSERT_TRUE(session.setNetwork(third));
-    EXPECT_EQ(session.search(3).score, -5);
+    EXPECT_EQ(session.search(3).score, 5);
 }
 
 // -----------------------------------------------------------------------------
