@@ -103,6 +103,11 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
+### Training data
+
+`cmake -S . -B build -DBUILD_TOOLS=ON` adds `datagen`, which plays the engine against itself and writes quiet positions with score and result, 32 bytes each (`tools/datagen.hpp`):
+`./build/datagen --out data/gen --weights weights.bin --threads 4 --positions 10000000 --seed 1` (Ctrl-C stops it cleanly; every run needs a new seed, the same one repeats its games).
+
 ### WebAssembly build
 
 Built and tested with Emscripten **7.0.5**; with the [Emscripten SDK](https://emscripten.org/docs/getting_started/downloads.html) active:

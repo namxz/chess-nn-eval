@@ -971,6 +971,7 @@ SearchInfo Search::think(Board& board, const SearchLimits& limits,
                 : scaledSoftLimit(limits.softMs, limits.hardMs, stableDepths, bestShare,
                                   previousScore - score);
         if (!pondering() && softMs > 0 && elapsedMs() >= softMs) break;
+        if (limits.softNodes > 0 && nodes_ >= limits.softNodes) break;
 
         // A mate ends the search, but pruning may have hidden a shorter one: only once the
         // depth is well past its length
