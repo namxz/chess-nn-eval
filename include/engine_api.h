@@ -52,12 +52,11 @@ typedef enum ChessStatus {
 
 typedef struct ChessEngine ChessEngine;
 
-/* Called once per completed depth, in increasing order; the last call is the final
- * result. Scores are from the point of view of the SIDE TO MOVE in the searched
+/* Called once per completed depth, in increasing order (for depth 0 see chess_search);
+ * the last call is the final result. Scores are from the point of view of the SIDE TO MOVE in the searched
  * position (positive = good for it), not White's.
  *   score_cp    centipawns; meaningless when mate != 0
  *   mate        moves until mate: > 0 side to move mates, < 0 it is mated, 0 no mate
- *               (the distance may be off when it comes from a cached position)
  *   nodes       positions visited so far (double: exact in JavaScript up to 2^53)
  *   elapsed_ms  time since the search started
  *   best_move   UCI notation, valid only during the callback
@@ -94,8 +93,9 @@ const char* chess_legal_moves(ChessEngine* engine); /* Space-separated UCI, "" i
 int chess_status(ChessEngine* engine);              /* ChessStatus, or an error < 0 */
 int chess_in_check(ChessEngine* engine);            /* 1 or 0, or an error < 0 */
 
-/* Blocks until done. time_ms <= 0 means no limit. The limit is only checked between
- * depths, so a search can overrun it: to cancel, terminate the hosting worker. */
+/* Blocks until done. time_ms <= 0 means no limit. The limit also cuts off the running
+ * depth; if not even depth 1 finished, the callback is called once with depth 0 and a
+ * legal move. To cancel earlier, terminate the hosting worker. */
 int chess_search(ChessEngine* engine, int depth, int time_ms, ChessSearchCallback on_depth,
                  void* user_data);
 

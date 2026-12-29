@@ -272,3 +272,16 @@ TEST_F(EngineApiTest, PlaysGameToCheckmate) {
     EXPECT_EQ(chess_apply_move(engine, "e8f7"), CHESS_ERR_ILLEGAL_MOVE);
     EXPECT_EQ(chess_search(engine, 3, 0, collect, &reports), CHESS_ERR_GAME_OVER);
 }
+
+TEST_F(EngineApiTest, ShortTimeLimitStillReportsAMove) {
+    // Depth 1 alone takes millions of nodes here
+    ASSERT_EQ(chess_set_fen(engine,
+                            "qqqqkqqq/qqqqqqqq/8/8/8/8/QQQQQQQQ/QQQQKQQQ w - - 0 1"),
+              CHESS_OK);
+    ASSERT_EQ(chess_search(engine, 64, 1, collect, &reports), CHESS_OK);
+    ASSERT_EQ(reports.size(), 1u);
+    EXPECT_EQ(reports[0].depth, 0);
+    EXPECT_LT(reports[0].nodes, 1'000'000.0);
+    EXPECT_EQ(reports[0].pv, reports[0].bestMove);
+    EXPECT_EQ(chess_apply_move(engine, reports[0].bestMove.c_str()), CHESS_OK);
+}

@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <chrono>
-#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -62,13 +61,6 @@ std::string joinUci(const std::vector<Move>& moves) {
         joined += EngineSession::moveToUci(m);
     }
     return joined;
-}
-
-// Signed distance to mate in full moves, or 0 if 'score' is not a mate score
-int mateInMoves(int score) {
-    if (!Score::isMateScore(score)) return 0;
-    int moves = (Score::MATE - std::abs(score) + 1) / 2;
-    return score > 0 ? moves : -moves;
 }
 
 }  // namespace
@@ -166,7 +158,7 @@ int chess_search(ChessEngine* engine, int depth, int time_ms, ChessSearchCallbac
                 std::chrono::steady_clock::now() - start;
             const std::string bestMove = EngineSession::moveToUci(info.bestMove);
             const std::string pv = joinUci(info.pv);
-            on_depth(user_data, info.depth, info.score, mateInMoves(info.score),
+            on_depth(user_data, info.depth, info.score, Score::mateInMoves(info.score),
                      static_cast<double>(info.nodes), elapsed.count(), bestMove.c_str(),
                      pv.c_str());
         };

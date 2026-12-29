@@ -4,10 +4,10 @@
 #include <new>
 
 #include "../include/movegen.hpp"
-#include "../include/zobrist.hpp"
 
 // Key for threefold repetition: an en passant square only distinguishes two
-// positions if the capture can legally be played.
+// positions if the capture can legally be played. The board's key already leaves out
+// squares no pawn attacks; what remains to drop is a capture that a pin forbids.
 static Key repetitionKey(const Board& board) {
     Key key = board.key();
     if (board.enPassantSquare() == Square::SQ_NONE) return key;
@@ -16,7 +16,7 @@ static Key repetitionKey(const Board& board) {
     generateLegalMoves(board, moves);
     bool canCapture = std::any_of(moves.begin(), moves.end(),
                                   [](Move m) { return m.flag() == MoveFlag::EN_PASSANT; });
-    return canCapture ? key : key ^ Zobrist::epKey(board.enPassantSquare());
+    return canCapture ? key : key ^ board.enPassantKey();
 }
 
 // =============================================================================

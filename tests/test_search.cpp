@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <string>
 #include <thread>
@@ -297,18 +298,60 @@ TEST_F(SearchTest, HardLimitAbandonsTheRunningDepth) {
     EXPECT_EQ(entry.depth, 2);
 }
 
-TEST_F(SearchTest, FirstDepthIgnoresTheHardLimit) {
-    // Depth 1 here takes far more than 1 ms
+// Every queen can take several others, so depth 1 alone takes millions of nodes
+constexpr const char* kQueens = "qqqqkqqq/qqqqqqqq/8/8/8/8/QQQQQQQQ/QQQQKQQQ w - - 0 1";
+
+TEST_F(SearchTest, HardLimitAlsoStopsDepthOne) {
+    Board board;
+    ASSERT_TRUE(board.setFen(kQueens));
+    const Board root = board;
+
+    int reports = 0;
+    SearchInfo info = Search(tt).think(board, SearchLimits{64, 0, 1}, {},
+                                       [&](const SearchInfo&) { ++reports; });
+    EXPECT_EQ(info.depth, 0);  // Nothing was completed
+    EXPECT_EQ(reports, 1);     // The move is still reported
+    EXPECT_LT(info.nodes, 1'000'000);
+    EXPECT_EQ(info.pv, std::vector<Move>{info.bestMove});
+    EXPECT_TRUE(isLegalIn(root, info.bestMove));
+}
+
+TEST_F(SearchTest, NodeLimitIsExactAndAlwaysGivesAMove) {
     Board board;
     ASSERT_TRUE(board.setFen(kKiwipete));
-    Board copy = board;
-    SearchInfo untimed = Search(tt).think(copy, 1);
-    ASSERT_GT(untimed.nodes, 4096);
+    const Board root = board;
 
-    tt.clear();
-    SearchInfo info = Search(tt).think(board, SearchLimits{1, 0, 1});
-    EXPECT_EQ(info.depth, 1);
-    EXPECT_EQ(info.nodes, untimed.nodes);
+    for (long long limit : {1LL, 100LL, 5000LL}) {
+        tt.clear();
+        int reports = 0;
+        SearchInfo info = Search(tt).think(board, SearchLimits{64, 0, 0, limit}, {},
+                                           [&](const SearchInfo&) { ++reports; });
+        EXPECT_EQ(info.nodes, limit);
+        EXPECT_GE(reports, 1) << limit;
+        ASSERT_FALSE(info.pv.empty()) << limit;
+        EXPECT_EQ(info.pv.front(), info.bestMove) << limit;
+        EXPECT_TRUE(isLegalIn(root, info.bestMove)) << limit;
+
+        tt.clear();
+        SearchInfo again = Search(tt).think(board, SearchLimits{64, 0, 0, limit});
+        EXPECT_EQ(again.bestMove, info.bestMove) << limit;
+        EXPECT_EQ(again.score, info.score) << limit;
+    }
+
+    // Limits that stop a reduced search, which must not be followed by the full one
+    ASSERT_TRUE(board.setFen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"));
+    for (long long limit = 1785; limit < 1800; ++limit) {
+        tt.clear();
+        EXPECT_EQ(Search(tt).think(board, SearchLimits{64, 0, 0, limit}).nodes, limit);
+    }
+}
+
+TEST_F(SearchTest, StoppedDepthOneStillSeesAFinishedGame) {
+    Board board;
+    ASSERT_TRUE(board.setFen("7k/6Q1/6K1/8/8/8/8/8 b - - 0 1"));  // Mated
+    EXPECT_EQ(Search(tt).think(board, SearchLimits{64, 0, 0, 1}).score, Score::matedIn(0));
+    ASSERT_TRUE(board.setFen("7k/5Q2/6K1/8/8/8/8/8 b - - 0 1"));  // Stalemated
+    EXPECT_EQ(Search(tt).think(board, SearchLimits{64, 0, 0, 1}).score, 0);
 }
 
 TEST_F(SearchTest, SingleTimeBudgetGivesSoftAndHardLimits) {
@@ -446,4 +489,146 @@ TEST_F(SearchTest, NeverPlaysTwoNullMovesInARow) {
 
 TEST_F(SearchTest, NodeCountIs64Bit) {
     static_assert(std::is_same_v<decltype(SearchInfo::nodes), long long>);
+}
+
+// -----------------------------------------------------------------------------
+// Cached scores must not hide what the key leaves out: history and the 50-move clock
+// -----------------------------------------------------------------------------
+namespace {
+
+// The keys of every position one root move away, each twice so that one of the two is
+// an even number of plies back, and then the root
+std::vector<Key> historyOfChildren(const Board& root, bool passed = false) {
+    std::vector<Key> history;
+    MoveList moves;
+    generateLegalMoves(root, moves);
+    for (const Move& m : moves) {
+        Board child = root;
+        child.makeMove(m);
+        if (passed) child.flipSideToMove();
+        history.insert(history.end(), 2, child.key());
+    }
+    history.push_back(root.key());
+    return history;
+}
+
+}  // namespace
+
+TEST_F(SearchTest, RootCacheHitDoesNotIgnoreTheHistory) {
+    Board board;
+    ASSERT_TRUE(board.setFen("4k3/8/8/8/8/8/8/R3K3 w - - 0 1"));
+    Search search(tt);
+    const Move cached = search.think(board, 6).bestMove;
+
+    // Play it, then both sides go back: playing it again would repeat a position
+    std::vector<Key> history{board.key()};
+    Board line = board;
+    line.makeMove(cached);
+    history.push_back(line.key());
+    MoveList replies;
+    generateLegalMoves(line, replies);
+    const Move back(cached.to(), cached.from());
+    for (const Move& reply : replies) {
+        Board next = line;
+        next.makeMove(reply);
+        MoveList ours;
+        generateLegalMoves(next, ours);
+        if (std::find(ours.begin(), ours.end(), back) == ours.end()) continue;
+        next.makeMove(back);
+        const Move undo(reply.to(), reply.from());
+        MoveList theirs;
+        generateLegalMoves(next, theirs);
+        if (std::find(theirs.begin(), theirs.end(), undo) == theirs.end()) continue;
+        history.push_back((line.makeMove(reply), line.key()));
+        history.push_back((line.makeMove(back), line.key()));
+        line.makeMove(undo);
+        history.push_back(line.key());
+        break;
+    }
+    ASSERT_EQ(history.size(), 5u);
+    ASSERT_EQ(history.back(), history.front());
+
+    SearchInfo info = search.think(line, 6, history);
+    EXPECT_FALSE(info.bestMove.isNull());
+    EXPECT_NE(info.bestMove, cached);
+    EXPECT_GT(info.score, 300);
+}
+
+TEST_F(SearchTest, CacheFromAFreshClockDoesNotHideTheFiftyMoveRule) {
+    Board fresh;
+    ASSERT_TRUE(fresh.setFen("4k3/8/8/8/8/8/8/Q3K3 w - - 0 1"));
+    Board late;
+    ASSERT_TRUE(late.setFen("4k3/8/8/8/8/8/8/Q3K3 w - - 98 80"));
+    const int cold = Search(tt).think(late, 4).score;
+    ASSERT_EQ(cold, 0);
+
+    tt.clear();
+    Search search(tt);
+    MoveList moves;
+    generateLegalMoves(fresh, moves);
+    for (const Move& m : moves) {
+        Board child = fresh;
+        child.makeMove(m);
+        search.think(child, 6);
+    }
+    EXPECT_EQ(search.think(late, 4).score, cold);
+}
+
+TEST_F(SearchTest, RepetitionAtTheLastPlyIsADraw) {
+    Board board;
+    ASSERT_TRUE(board.setFen("4k3/8/8/8/8/8/8/R3K3 w - - 60 80"));
+    EXPECT_EQ(Search(tt).think(board, 1, historyOfChildren(board)).score, 0);
+}
+
+TEST_F(SearchTest, RepetitionReachesNoFurtherThanTheHalfmoveClock) {
+    Board board;  // A clock of 0: no earlier position can be reached again
+    ASSERT_TRUE(board.setFen("4k3/8/8/8/8/8/8/R3K3 w - - 0 80"));
+    EXPECT_GT(Search(tt).think(board, 1, historyOfChildren(board)).score, 300);
+}
+
+TEST_F(SearchTest, NullMoveBarsRepetitionOfEarlierPositions) {
+    // With knights and every king move a parity apart, "a knight moved and it is still
+    // White's turn" is reachable only by passing. Such keys in the history must not count
+    Board board;
+    ASSERT_TRUE(board.setFen("1n2k1n1/8/8/8/8/8/8/1N2K1N1 w - - 20 40"));
+    const std::vector<Key> passed = historyOfChildren(board, true);
+    const long long plain = Search(tt).think(board, 5).nodes;
+    tt.clear();
+    EXPECT_EQ(Search(tt).think(board, 5, passed).nodes, plain);
+}
+
+// -----------------------------------------------------------------------------
+// Quiescence sees stalemate
+// -----------------------------------------------------------------------------
+TEST_F(SearchTest, DoesNotStalemateAWonPositionAtDepthOne) {
+    Board board;
+    ASSERT_TRUE(board.setFen("8/2Q5/8/8/8/8/4K3/7k w - - 0 1"));
+    SearchInfo info = Search(tt).think(board, 1);
+    EXPECT_GT(info.score, 500);
+
+    board.makeMove(info.bestMove);
+    MoveList moves;
+    generateLegalMoves(board, moves);
+    EXPECT_TRUE(!moves.empty() || isInCheck(board, board.sideToMove()));
+}
+
+// -----------------------------------------------------------------------------
+// En passant and promotions are not quiet moves
+// -----------------------------------------------------------------------------
+TEST_F(SearchTest, KillersAreQuietMoves) {
+    for (const char* fen : {"4k3/P6P/8/8/8/8/p6p/4K3 w - - 0 1",
+                            "4k3/1p1p1p1p/8/P1P1P1P1/1p1p1p1p/8/P1P1P1P1/4K3 w - - 0 1"}) {
+        Board board;
+        ASSERT_TRUE(board.setFen(fen)) << fen;
+        tt.clear();
+        Search search(tt);
+        search.think(board, 7);
+        for (int ply = 0; ply < 64; ++ply) {
+            for (int slot = 0; slot < 2; ++slot) {
+                const Move killer = search.killerMove(ply, slot);
+                EXPECT_FALSE(killer.isCapture()) << fen << " ply " << ply;
+                EXPECT_FALSE(killer.isPromotion()) << fen << " ply " << ply;
+            }
+        }
+    }
 }

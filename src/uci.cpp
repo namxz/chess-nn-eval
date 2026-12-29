@@ -75,7 +75,7 @@ void UCI::handleSetOption(const std::string& args) {
 // Format 2: position fen <fen_string> [moves ...]
 // =============================================================================
 
-void UCI::handlePosition(const std::string& args) {
+void UCI::handlePosition(const std::string& args, std::ostream& out) {
     std::istringstream stream(args);
     std::string token;
     stream >> token;
@@ -89,21 +89,28 @@ void UCI::handlePosition(const std::string& args) {
             if (!fen.empty()) fen += " ";
             fen += token;
         }
-        if (!session_.setPosition(fen)) return;  // Malformed: keep the current position
+        if (!session_.setPosition(fen)) {  // Malformed: keep the current position
+            out << "info string invalid fen " << fen << "\n";
+            return;
+        }
     }
 
     // Play move sequence if "moves" was provided
     if (token == "moves") {
         std::string moveStr;
         while (stream >> moveStr) {
-            session_.applyMove(moveStr);  // Illegal moves are skipped
+            // Later moves were meant for another position, so stop at a bad one
+            if (!session_.applyMove(moveStr)) {
+                out << "info string illegal move " << moveStr << "\n";
+                break;
+            }
         }
     }
 }
 
 // =============================================================================
 // handleGo: Parses search constraints and outputs the best move
-// Format: go [depth <N>] [movetime <ms>] [wtime <ms>] [btime <ms>] [winc <ms>] [binc <ms>]
+// Format: go [depth <N>] [nodes <N>] [movetime <ms>] [wtime <ms>] [btime <ms>] [winc <ms>] [binc <ms>]
 // =============================================================================
 
 void UCI::handleGo(const std::string& args, std::ostream& out) {
@@ -111,6 +118,8 @@ void UCI::handleGo(const std::string& args, std::ostream& out) {
     std::string token;
 
     int depth = 64; // Max depth ceiling (search will be stopped by time limit)
+    bool hasDepth = false;
+    long long nodes = 0;
     long long movetime = 0;
     long long wtime = 0;
     long long btime = 0;
@@ -120,7 +129,11 @@ void UCI::handleGo(const std::string& args, std::ostream& out) {
 
     while (stream >> token) {
         if (token == "depth") {
-            stream >> depth;
+            hasDepth = true;
+            if (!(stream >> depth)) stream.clear();  // Reads 0; go on with the rest
+            depth = std::clamp(depth, 1, 64);
+        } else if (token == "nodes") {
+            stream >> nodes;
         } else if (token == "movetime") {
             stream >> movetime;
         } else if (token == "wtime") {
@@ -143,15 +156,23 @@ void UCI::handleGo(const std::string& args, std::ostream& out) {
     } else if (hasClock) {
         bool white = board().sideToMove() == Colour::WHITE;
         limits = clockLimits(depth, white ? wtime : btime, white ? winc : binc);
-    } else if (depth == 64) {
-        // Default snappy move if neither depth nor time control is provided
+    } else if (!hasDepth && nodes <= 0) {
+        // Default snappy move if no limit is provided. Also for 'go infinite': there is
+        // no 'stop', so the search has to end by itself
         limits.depth = 4;
     }
+    limits.nodes = std::max(nodes, 0LL);
 
     SearchInfo info = session_.search(limits);
 
     // Print UCI info output
-    out << "info depth " << info.depth << " score cp " << info.score << " nodes " << info.nodes;
+    out << "info depth " << info.depth << " score ";
+    if (Score::isMateScore(info.score)) {
+        out << "mate " << Score::mateInMoves(info.score);
+    } else {
+        out << "cp " << info.score;
+    }
+    out << " nodes " << info.nodes;
     if (!info.pv.empty()) {
         out << " pv";
         for (const Move& m : info.pv) out << ' ' << moveToUci(m);
@@ -188,7 +209,7 @@ void UCI::processCommand(const std::string& line, std::ostream& out) {
     } else if (cmd == "position") {
         std::string rest;
         std::getline(stream, rest);
-        handlePosition(rest);
+        handlePosition(rest, out);
     } else if (cmd == "go") {
         std::string rest;
         std::getline(stream, rest);

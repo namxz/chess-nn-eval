@@ -27,6 +27,13 @@ constexpr bool isMateScore(int s) { return s > MATE_BOUND || s < -MATE_BOUND; }
 constexpr int  mateIn(int ply)    { return MATE - ply; }   // We deliver mate
 constexpr int  matedIn(int ply)   { return -(MATE - ply); } // We get mated
 
+// Signed distance to mate in full moves, or 0 if 's' is not a mate score
+constexpr int mateInMoves(int s) {
+    if (!isMateScore(s)) return 0;
+    int moves = (MATE - (s > 0 ? s : -s) + 1) / 2;
+    return s > 0 ? moves : -moves;
+}
+
 } // namespace Score
 
 // -----------------------------------------------------------------------------
@@ -36,7 +43,7 @@ constexpr int  matedIn(int ply)   { return -(MATE - ply); } // We get mated
 struct SearchInfo {
     Move bestMove{};  // Best move found
     int  score{0};    // Score from side-to-move's POV (centipawns or mate)
-    int  depth{0};    // Depth reached
+    int  depth{0};    // Deepest completed; 0 if a limit stopped depth 1
     long long nodes{0};  // Total nodes visited (64-bit also where long is 32)
 
     // Principal variation from the root, legal in sequence and at most
@@ -57,7 +64,8 @@ using DepthCallback = std::function<void(const SearchInfo&)>;
 struct SearchLimits {
     int depth{0};
     long long softMs{0};  // No new depth starts after this
-    long long hardMs{0};  // The running depth is abandoned after this (never depth 1)
+    long long hardMs{0};  // The running depth is abandoned after this
+    long long nodes{0};   // As hardMs, but counted in nodes, so it is reproducible
 
     // A single time budget: cut off at it, and start no depth past half of it
     static SearchLimits timeLimited(int depth, long long timeLimitMs) {
@@ -107,9 +115,11 @@ private:
     const NN::Network* nn_{nullptr};
     long long nodes_{0};
 
-    // Time control. hardMs_ is 0 whenever the running depth must not be abandoned
+    // Search limits; 0 means none
     std::chrono::steady_clock::time_point startTime_{};
     long long hardMs_{0};
+    long long nodeLimit_{0};
+    int rootScore_{0};  // Score of the best root move finished so far
     bool aborted_{false};
     long long elapsedMs() const;
     bool outOfTime();
@@ -118,7 +128,8 @@ private:
     
     // Position history (Zobrist keys) for repetition detection
     std::vector<Key> historyKeys_{};
-    bool isRepetition(Key hash) const;
+    size_t repetitionStart_{0};  // Keys before this precede a null move
+    bool isRepetition(const Board& board) const;
     
     // -------------------------------------------------------------------------
     // Move ordering tables

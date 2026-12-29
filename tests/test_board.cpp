@@ -167,3 +167,32 @@ TEST(ZobristTest, TranspositionsShareAKey) {
     EXPECT_EQ(first.key(), second.key());
     EXPECT_EQ(first.key(), parsed.key());
 }
+
+TEST(ZobristTest, EnPassantCountsOnlyIfAPawnCanTake) {
+    Board board;
+    ASSERT_TRUE(board.setFen("4k3/8/8/8/8/8/4P3/4K2R w - - 0 1"));
+    board.makeMove(Move(Square::SQ_E2, Square::SQ_E4, MoveFlag::DOUBLE_PAWN_PUSH));
+    const Key afterPush = board.key();
+    EXPECT_EQ(afterPush, Zobrist::computeHash(board));
+    EXPECT_EQ(board.toFen(), "4k3/8/8/8/4P3/8/8/4K2R b - e3 0 1");
+
+    board.makeMove(Move(Square::SQ_E8, Square::SQ_D8));
+    board.makeMove(Move(Square::SQ_H1, Square::SQ_H2));
+    board.makeMove(Move(Square::SQ_D8, Square::SQ_E8));
+    board.makeMove(Move(Square::SQ_H2, Square::SQ_H1));
+    EXPECT_EQ(board.key(), afterPush);
+
+    // With a pawn beside the pushed one the square does tell positions apart
+    Board capturable, without;
+    ASSERT_TRUE(capturable.setFen("4k3/8/8/8/3pP3/8/8/4K3 b - e3 0 1"));
+    ASSERT_TRUE(without.setFen("4k3/8/8/8/3pP3/8/8/4K3 b - - 0 1"));
+    EXPECT_NE(capturable.key(), without.key());
+    EXPECT_EQ(capturable.key(), Zobrist::computeHash(capturable));
+}
+
+TEST(BoardTest, PutPieceReplacesTheOccupant) {
+    Board board;
+    board.putPiece(Piece::B_KNIGHT, Square::SQ_D1);  // Over the white queen
+    EXPECT_EQ(board.pieces(Colour::WHITE, PieceType::QUEEN), 0ULL);
+    EXPECT_FALSE(testBit(board.pieces(Colour::WHITE), Square::SQ_D1));
+}

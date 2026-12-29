@@ -126,11 +126,13 @@ int Search::evaluate(const Board& board) {
 // isRepetition() — returns true if position occurred in history or search line
 // =============================================================================
 
-bool Search::isRepetition(Key hash) const {
-    for (size_t i = 0; i < historyKeys_.size(); ++i) {
-        if (historyKeys_[i] == hash) {
-            return true;
-        }
+// A position cannot recur across a capture, pawn move or null move, and only every
+// second earlier position has the same side to move
+bool Search::isRepetition(const Board& board) const {
+    size_t reach = std::min(static_cast<size_t>(board.halfmoveClock()),
+                            historyKeys_.size() - repetitionStart_);
+    for (size_t back = 2; back <= reach; back += 2) {
+        if (historyKeys_[historyKeys_.size() - back] == board.key()) return true;
     }
     return false;
 }
@@ -147,6 +149,7 @@ long long Search::elapsedMs() const {
 // Called once per node. The clock is read only every 2048 nodes, and never without a
 // limit, so untimed searches stay deterministic
 bool Search::outOfTime() {
+    if (nodeLimit_ > 0 && nodes_ >= nodeLimit_) aborted_ = true;
     if (!aborted_ && hardMs_ > 0 && (nodes_ & 2047) == 0) aborted_ = elapsedMs() >= hardMs_;
     return aborted_;
 }
@@ -211,6 +214,22 @@ void orderMoves(MoveList& moves, Score scoreOf) {
     }
 }
 
+// Piece captured by a move (en passant takes a pawn that is not on the target square)
+PieceType capturedType(const Board& board, const Move& m) {
+    if (m.flag() == MoveFlag::EN_PASSANT) return PieceType::PAWN;
+    return typeOf(board.pieceAt(m.to()));
+}
+
+// MVV-LVA priority, counting a promotion as winning the new piece; quiet moves get 0
+int tacticalScore(const Board& board, const Move& m) {
+    int gain = 0;
+    PieceType victim = capturedType(board, m);
+    if (victim != PieceType::NONE) gain += kMvvLvaVictim[static_cast<int>(victim)];
+    if (m.isPromotion()) gain += kMvvLvaVictim[static_cast<int>(m.promotionPieceType())];
+    if (gain == 0) return 0;
+    return gain - kMvvLvaAttacker[static_cast<int>(typeOf(board.pieceAt(m.from())))];
+}
+
 }  // namespace
 
 int Search::scoreMove(const Board& board, const Move& m,
@@ -218,13 +237,8 @@ int Search::scoreMove(const Board& board, const Move& m,
     // 1. TT move — always search first
     if (m == ttMove) return 10'000'000;
 
-    // 2. Captures — score by MVV-LVA (Most Valuable Victim, Least Valuable Attacker)
-    Piece victim = board.pieceAt(m.to());
-    if (victim != Piece::NONE) {
-        int vt = static_cast<int>(typeOf(victim));
-        int at = static_cast<int>(typeOf(board.pieceAt(m.from())));
-        return 1'000'000 + kMvvLvaVictim[vt] - kMvvLvaAttacker[at];
-    }
+    // 2. Captures and promotions — by MVV-LVA (Most Valuable Victim, Least Valuable Attacker)
+    if (m.isCapture() || m.isPromotion()) return 1'000'000 + tacticalScore(board, m);
 
     // 3. Killer moves — quiet moves that caused cutoffs at this ply
     if (ply < kMaxPly) {
@@ -246,22 +260,6 @@ namespace {
 // Delta pruning: the most a capture is assumed to gain beyond the captured piece
 constexpr int kDeltaMargin = 200;
 
-// Piece captured by a move (en passant takes a pawn that is not on the target square)
-PieceType capturedType(const Board& board, const Move& m) {
-    if (m.flag() == MoveFlag::EN_PASSANT) return PieceType::PAWN;
-    return typeOf(board.pieceAt(m.to()));
-}
-
-// MVV-LVA priority, counting a promotion as winning the new piece; quiet moves get 0
-int tacticalScore(const Board& board, const Move& m) {
-    int gain = 0;
-    PieceType victim = capturedType(board, m);
-    if (victim != PieceType::NONE) gain += kMvvLvaVictim[static_cast<int>(victim)];
-    if (m.isPromotion()) gain += kMvvLvaVictim[static_cast<int>(m.promotionPieceType())];
-    if (gain == 0) return 0;
-    return gain - kMvvLvaAttacker[static_cast<int>(typeOf(board.pieceAt(m.from())))];
-}
-
 }  // namespace
 
 int Search::quiesce(Board& board, int alpha, int beta, int ply, int pliesLeft) {
@@ -279,6 +277,16 @@ int Search::quiesce(Board& board, int alpha, int beta, int ply, int pliesLeft) {
         generateLegalMoves(board, moves);
         if (moves.empty()) return Score::matedIn(ply);
         if (pliesLeft <= 0) return std::clamp(evaluate(board), alpha, beta);
+    }
+
+    // Quiet moves are not generated below, so stalemate has to be looked for. Only a bare
+    // king (with pawns) is likely enough to be stuck to be worth generating every move
+    Colour us = board.sideToMove();
+    if (!inCheck && !(board.pieces(us) & ~(board.pieces(us, PieceType::KING) |
+                                           board.pieces(us, PieceType::PAWN)))) {
+        generateLegalMoves(board, moves);
+        if (moves.empty()) return 0;
+        moves.clear();
     }
 
     int standPat = 0;
@@ -324,19 +332,18 @@ int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply,
     ++nodes_;
     if (outOfTime()) return 0;  // Discarded by the caller
 
+    // Draws come before the horizon, and before the TT, whose key has neither clock nor
+    // history. A position seen earlier in the game or higher in the tree scores as one
+    if (ply > 0 && (isDrawByRule(board) || isRepetition(board))) return 0;
     if (depth <= 0) return quiesce(board, alpha, beta, ply);
-    if (ply > 0 && isDrawByRule(board)) return 0;  // Before the TT: its key has no clock
     Key hash = board.key();
 
-    // Repetition detection: if we reached a position that appeared earlier in the game
-    // or higher in the search tree, evaluate as a draw (0 centipawns).
-    if (ply > 0 && isRepetition(hash)) {
-        return 0;
-    }
-
-    // TT probe
+    // TT probe; the cached move always serves for ordering. No score cut-off at the root,
+    // as the score knows nothing of the game history, nor near the 50-move limit, which
+    // may fall inside a line that was cached with a fresher clock
     TTEntry ttEntry;
-    if (tt_.probe(hash, ttEntry) && ttEntry.depth >= depth) {
+    if (tt_.probe(hash, ttEntry) && ply > 0 && board.halfmoveClock() < 90 &&
+        ttEntry.depth >= depth) {
         int ttScore = scoreFromTT(ttEntry.score, ply);
         if (ttEntry.flag == TTFlag::EXACT) {
             return ttScore;
@@ -371,8 +378,11 @@ int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply,
 
             std::vector<Move> nullPv;
             longestNullRun_ = std::max(longestNullRun_, nullRun + 1);
+            const size_t repetitionStart = repetitionStart_;
+            repetitionStart_ = historyKeys_.size();
             int nullScore = -alphaBeta(nullBoard, depth - 1 - R, -beta, -beta + 1,
                                        ply + 1, nullPv, nullRun + 1);
+            repetitionStart_ = repetitionStart;
             if (aborted_) return 0;
 
             if (nullScore >= beta) {
@@ -413,7 +423,7 @@ int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply,
         // For quiet, non-killer moves searched after the 3rd move, try a
         // reduced-depth search first. Only re-search at full depth if it
         // raises alpha (i.e. the move turns out to be surprisingly good).
-        bool isCapture = (board.pieceAt(moves[i].to()) != Piece::NONE);
+        bool isCapture = moves[i].isCapture();
         bool isKiller  = (ply < kMaxPly) &&
                          (moves[i] == killers_[ply][0] || moves[i] == killers_[ply][1]);
         bool lmrEligible = (i >= 3) && (depth >= 3) && !inCheck &&
@@ -426,7 +436,7 @@ int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply,
                                ply + 1, childPv);
 
             // If it beats alpha, re-search at full depth with full window
-            if (score > alpha) {
+            if (!aborted_ && score > alpha) {
                 childPv.clear();
                 score = -alphaBeta(copy, depth - 1, -beta, -alpha, ply + 1, childPv);
             }
@@ -443,6 +453,7 @@ int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply,
         if (score > alpha) {
             alpha = score;
             flag = TTFlag::EXACT;
+            if (ply == 0) rootScore_ = score;
 
             // Update Principal Variation (PV)
             pv.clear();
@@ -453,7 +464,7 @@ int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply,
         if (alpha >= beta) {
             flag = TTFlag::LOWERBOUND;
             // Update killer and history tables for quiet moves
-            if (board.pieceAt(moves[i].to()) == Piece::NONE) {
+            if (!moves[i].isCapture() && !moves[i].isPromotion()) {
                 // Shift killers: new killer -> slot 0, old 0 -> slot 1
                 if (ply < kMaxPly) {
                     killers_[ply][1] = killers_[ply][0];
@@ -497,7 +508,7 @@ void Search::clear() {
 
 namespace {
 
-// The searched line, or just bestMove when the root returned without one (TT cutoff).
+// The searched line, or just bestMove when there is none.
 // Replays it from the root and keeps the longest legal prefix of at most maxLength
 // moves, so a reported line can always be played out
 std::vector<Move> rootPv(const Board& root, const std::vector<Move>& line, Move bestMove,
@@ -537,8 +548,13 @@ SearchInfo Search::think(Board& board, const SearchLimits& limits,
                          const std::vector<Key>& gameHistory, const DepthCallback& onDepth) {
     nodes_ = 0;
     aborted_ = false;
+    hardMs_ = limits.hardMs;
+    nodeLimit_ = limits.nodes;
     longestNullRun_ = 0;
     historyKeys_ = gameHistory;
+    repetitionStart_ = 0;
+    // The line pushes the root itself; twice in the list would shift the side to move
+    if (!historyKeys_.empty() && historyKeys_.back() == board.key()) historyKeys_.pop_back();
 
     // Old statistics fade, and killers belong to the plies of the previous root
     for (auto& byFrom : history_) {
@@ -556,10 +572,11 @@ SearchInfo Search::think(Board& board, const SearchLimits& limits,
 
     if (limits.softMs > 0 || limits.hardMs > 0) startTime_ = std::chrono::steady_clock::now();
 
+    std::vector<Move> pv;
+
     // Iterative deepening: search depth 1, then depth 2, up to maxDepth
     for (int depth = 1; depth <= limits.depth; ++depth) {
-        hardMs_ = depth > 1 ? limits.hardMs : 0;  // Depth 1 finishes: there is always a move
-        std::vector<Move> pv;
+        pv.clear();
         int score = alphaBeta(board, depth, -Score::INF, Score::INF, 0, pv);
         if (aborted_) break;  // The result stays that of the last finished depth
 
@@ -567,15 +584,7 @@ SearchInfo Search::think(Board& board, const SearchLimits& limits,
         info.score = score;
         info.nodes = nodes_;
 
-        if (!pv.empty()) {
-            info.bestMove = pv[0];
-        } else {
-            // Fallback: probe TT for the best move found at this root position
-            TTEntry entry;
-            if (tt_.probe(board.key(), entry)) {
-                info.bestMove = entry.bestMove;
-            }
-        }
+        info.bestMove = pv.empty() ? Move{} : pv[0];  // Empty only without legal moves
         info.pv = rootPv(board, pv, info.bestMove,
                          std::min(static_cast<size_t>(depth), SearchInfo::kMaxPvLength));
 
@@ -591,5 +600,20 @@ SearchInfo Search::think(Board& board, const SearchLimits& limits,
     }
 
     info.nodes = nodes_;  // Includes an abandoned depth
+
+    // Not even depth 1 finished, but a move still has to be played: the best root move
+    // searched in full, or else any legal one
+    if (info.depth == 0) {
+        MoveList moves;
+        generateLegalMoves(board, moves);
+        if (!moves.empty()) {
+            info.bestMove = pv.empty() ? moves[0] : pv[0];
+            info.score = pv.empty() ? evaluate(board) : rootScore_;
+            info.pv = {info.bestMove};
+            if (onDepth) onDepth(info);
+        } else if (isInCheck(board, board.sideToMove())) {
+            info.score = Score::matedIn(0);
+        }
+    }
     return info;
 }
