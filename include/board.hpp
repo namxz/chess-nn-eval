@@ -46,6 +46,10 @@ class Board {
     // Zobrist key, kept up to date by every change (equals Zobrist::computeHash)
     Key key() const { return key_; }
 
+    // True if no sequence of legal moves can end in mate: bare kings, one minor piece,
+    // or bishops only, all on one square colour
+    bool isDeadPosition() const;
+
     void putPiece(Piece p, Square s);
     void removePiece(Square s);
     void makeMove(Move m);

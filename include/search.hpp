@@ -1,6 +1,9 @@
 #pragma once
 
+#include <algorithm>
+#include <chrono>
 #include <cstddef>
+#include <cstdlib>
 #include <functional>
 #include <vector>
 
@@ -34,7 +37,7 @@ struct SearchInfo {
     Move bestMove{};  // Best move found
     int  score{0};    // Score from side-to-move's POV (centipawns or mate)
     int  depth{0};    // Depth reached
-    long nodes{0};    // Total nodes visited
+    long long nodes{0};  // Total nodes visited (64-bit also where long is 32)
 
     // Principal variation from the root, legal in sequence and at most
     // min(depth, kMaxPvLength) moves. Starts with bestMove; empty only if bestMove is
@@ -46,6 +49,22 @@ struct SearchInfo {
 
 // Invoked after each completed iterative deepening depth
 using DepthCallback = std::function<void(const SearchInfo&)>;
+
+// -----------------------------------------------------------------------------
+// SearchLimits — when a search stops; 0 means no time limit
+// -----------------------------------------------------------------------------
+
+struct SearchLimits {
+    int depth{0};
+    long long softMs{0};  // No new depth starts after this
+    long long hardMs{0};  // The running depth is abandoned after this (never depth 1)
+
+    // A single time budget: cut off at it, and start no depth past half of it
+    static SearchLimits timeLimited(int depth, long long timeLimitMs) {
+        if (timeLimitMs <= 0) return {depth, 0, 0};
+        return {depth, std::max(timeLimitMs / 2, 1LL), timeLimitMs};
+    }
+};
 
 // -----------------------------------------------------------------------------
 // Search engine
@@ -61,13 +80,41 @@ public:
     SearchInfo think(Board& board, int maxDepth, const std::vector<Key>& gameHistory = {},
                      long long timeLimitMs = 0, const DepthCallback& onDepth = {});
 
+    // As above, with separate soft and hard time limits
+    SearchInfo think(Board& board, const SearchLimits& limits,
+                     const std::vector<Key>& gameHistory = {}, const DepthCallback& onDepth = {});
+
     // Forgets the move ordering statistics gathered by previous searches
     void clear();
+
+    // Read-only views of the move ordering statistics
+    int historyScore(Colour c, Square from, Square to) const {
+        return history_[static_cast<int>(c)][static_cast<int>(from)][static_cast<int>(to)];
+    }
+    Move killerMove(int ply, int slot) const { return killers_[ply][slot]; }
+    int longestNullRun() const { return longestNullRun_; }  // Null moves in a row, last search
+
+    // History "gravity": the closer an entry is to the limit, the less it moves, so it
+    // never leaves +-kMaxHistory and cannot outrank killers or captures
+    static constexpr int kMaxHistory = 16'384;
+    static int updatedHistory(int entry, int bonus) {
+        bonus = std::clamp(bonus, -kMaxHistory, kMaxHistory);
+        return entry + bonus - entry * std::abs(bonus) / kMaxHistory;
+    }
 
 private:
     TranspositionTable& tt_;
     const NN::Network* nn_{nullptr};
-    long nodes_{0};
+    long long nodes_{0};
+
+    // Time control. hardMs_ is 0 whenever the running depth must not be abandoned
+    std::chrono::steady_clock::time_point startTime_{};
+    long long hardMs_{0};
+    bool aborted_{false};
+    long long elapsedMs() const;
+    bool outOfTime();
+
+    int longestNullRun_{0};
     
     // Position history (Zobrist keys) for repetition detection
     std::vector<Key> historyKeys_{};
@@ -98,6 +145,7 @@ private:
     int quiesce(Board& board, int alpha, int beta, int ply, int pliesLeft = kMaxQuiescePly);
 
     // Core negamax alpha-beta with TT
+    // nullRun counts the null moves played in a row to reach this node
     int alphaBeta(Board& board, int depth, int alpha, int beta, int ply,
-                  std::vector<Move>& pv);
+                  std::vector<Move>& pv, int nullRun = 0);
 };

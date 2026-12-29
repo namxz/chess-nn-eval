@@ -30,7 +30,11 @@ enum class GameStatus : int {
 
 class EngineSession {
 public:
-    explicit EngineSession(size_t ttSizeMb = 16);
+    static constexpr size_t kDefaultHashMb = 16;
+    static constexpr size_t kMinHashMb = 1;
+    static constexpr size_t kMaxHashMb = 1024;
+
+    explicit EngineSession(size_t ttSizeMb = kDefaultHashMb);
 
     // search_ refers to sibling members, so a session must stay where it was built
     EngineSession(const EngineSession&) = delete;
@@ -56,9 +60,17 @@ public:
     // Replaces the network, e.g. with one a native front end loaded from a file
     bool setNetwork(const NN::Network& network);
 
+    // Resizes (and empties) the transposition table, clamped to the range above.
+    // Returns false (table unchanged) during a search or if memory runs out
+    bool setHashSize(size_t mb);
+    size_t hashEntries() const { return tt_.entryCount(); }
+
     // Searches the current position; timeLimitMs <= 0 means no time limit.
     // A nested call from 'onDepth' is rejected with an empty result (depth 0)
     SearchInfo search(int depth, long long timeLimitMs = 0, const DepthCallback& onDepth = {});
+
+    // As above, with separate soft and hard time limits
+    SearchInfo search(const SearchLimits& limits, const DepthCallback& onDepth = {});
 
     // Converts a Move to UCI notation (e.g. "e2e4", "e7e8q"; null move is "0000")
     static std::string moveToUci(Move m);
