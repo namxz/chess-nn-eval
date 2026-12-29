@@ -461,6 +461,41 @@ void generateLegal(const Board& board, MoveList& moveList, bool tacticalOnly) {
 
 }  // namespace
 
+CheckDetector::CheckDetector(const Board& board) : board_(board) {
+    const Colour us = board.sideToMove();
+    const Bitboard kings = board.pieces(flip(us), PieceType::KING);
+    if (!kings) return;
+    const Square king = lsb(kings);
+    const Bitboard occupied = board.occupied();
+
+    const Bitboard diagonal = bishopAttacks(king, occupied);
+    const Bitboard straight = rookAttacks(king, occupied);
+    from_ = {pawnAttacks(flip(us), king), knightAttacks(king), diagonal, straight,
+             diagonal | straight, 0ULL};
+
+    const Bitboard queens = board.pieces(us, PieceType::QUEEN);
+    Bitboard snipers = (bishopAttacks(king, 0ULL) & (board.pieces(us, PieceType::BISHOP) | queens)) |
+                       (rookAttacks(king, 0ULL) & (board.pieces(us, PieceType::ROOK) | queens));
+    while (snipers) {
+        const Bitboard blockers = between(king, popLsb(snipers)) & occupied;
+        if (popcount(blockers) == 1) shields_ |= blockers & board.pieces(us);
+    }
+}
+
+bool CheckDetector::givesCheck(Move m) const {
+    const bool plain = m.flag() == MoveFlag::QUIET || m.flag() == MoveFlag::DOUBLE_PAWN_PUSH ||
+                       m.flag() == MoveFlag::CAPTURE;
+    if (plain) {
+        const auto type = static_cast<size_t>(typeOf(board_.pieceAt(m.from())));
+        if (testBit(from_[type], m.to())) return true;
+        if (!testBit(shields_, m.from())) return false;
+    }
+    // A shield may still move along its line. Castling, promotions and en passant are rare
+    Board after = board_;
+    after.makeMove(m);
+    return isInCheck(after, after.sideToMove());
+}
+
 void generatePseudoLegalMoves(const Board& board, MoveList& moveList) {
     generateMoves(board, moveList, nullptr, false);
 }

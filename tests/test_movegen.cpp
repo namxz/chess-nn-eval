@@ -212,3 +212,41 @@ TEST(MoveGenTest, StandardPositionsPerft) {
         EXPECT_EQ(perft(board, c.depth), c.nodes) << c.fen;
     }
 }
+
+// -----------------------------------------------------------------------------
+// Checks, told without playing the move
+// -----------------------------------------------------------------------------
+TEST(CheckDetectorTest, AgreesWithPlayingEveryMove) {
+    std::mt19937 rng(7);
+    int checks = 0;
+    int moves = 0;
+    for (const char* fen :
+         {STARTING_FEN, "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+          "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1", "5k2/3P4/8/8/8/8/3p4/R3K2R w KQ - 0 1",
+          "3k4/8/8/3pP3/8/8/8/3RK3 w - d6 0 1", "3k4/3N4/3B4/8/3R4/8/3P4/3QK3 w - - 0 1",
+          "6k1/8/8/3pP3/8/1B6/8/4K3 w - d6 0 1"}) {  // En passant opens the diagonal
+        for (int game = 0; game < 40; ++game) {
+            Board board;
+            ASSERT_TRUE(board.setFen(fen)) << fen;
+            for (int ply = 0; ply < 80; ++ply) {
+                MoveList legal;
+                generateLegalMoves(board, legal);
+                if (legal.empty()) break;
+                const CheckDetector detector(board);
+                for (const Move& m : legal) {
+                    Board after = board;
+                    after.makeMove(m);
+                    const bool check = isInCheck(after, after.sideToMove());
+                    ASSERT_EQ(detector.givesCheck(m), check)
+                        << board.toFen() << " " << static_cast<int>(m.from()) << "-"
+                        << static_cast<int>(m.to());
+                    checks += check;
+                    ++moves;
+                }
+                board.makeMove(legal[rng() % legal.size()]);
+            }
+        }
+    }
+    EXPECT_GT(checks, 5000);
+    EXPECT_GT(moves, 100'000);
+}

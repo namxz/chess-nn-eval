@@ -246,8 +246,7 @@ private:
     int searchWithout(Board& board, Move excluded, int depth, int beta, int ply);
 
     // Scores a move for ordering (higher = search first)
-    int scoreMove(const Board& board, const Move& m, const Move& ttMove, int ply,
-                  const Continuations& continuations) const;
+    int scoreMove(const Board& board, const Move& m, const Move& ttMove, int ply) const;
 
     // Neural or hand-made evaluation (side-to-move POV)
     int evaluate(const Board& board);

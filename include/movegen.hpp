@@ -113,3 +113,16 @@ void generateCaptures(const Board& board, MoveList& moveList);
 
 // Perft (Performance Test) — Counts total leaf nodes at a given depth
 std::uint64_t perft(Board& board, int depth);
+
+// Tells whether a legal move of the side to move gives check, without playing it. Made
+// once for a position; holds the squares each kind of piece gives check from
+class CheckDetector {
+public:
+    explicit CheckDetector(const Board& board);
+    bool givesCheck(Move m) const;
+
+private:
+    const Board& board_;
+    std::array<Bitboard, 6> from_{};  // By PieceType
+    Bitboard shields_{0};             // Lone pieces between an own slider and the king
+};

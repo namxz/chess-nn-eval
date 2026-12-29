@@ -177,23 +177,30 @@ constexpr int kMvvLvaAttacker[6] = {   1,   2,   3,   4,   5,   6 };
 
 constexpr int kCaptureScore = 1'000'000;
 constexpr int kLosingCaptureScore = -1'000'000;  // Below every quiet move
+constexpr int kUnscoredQuiet = 0;
 
-// Stable insertion sort, best first. Unlike std::sort, equal scores keep their order,
-// so every compiler searches the same tree; each move is scored only once
+// Stable insertion sort of the moves from 'first' to before 'last', best first. Unlike
+// std::sort, equal scores keep their order, so every compiler searches the same tree; each
+// move is scored only once
 template <typename Score>
-void orderMoves(MoveList& moves, Score scoreOf) {
+void orderMoves(MoveList& moves, size_t first, size_t last, Score scoreOf) {
     std::array<int, MoveList::MAX_MOVES> scores;
-    for (size_t i = 0; i < moves.size(); ++i) {
+    for (size_t i = first; i < last; ++i) {
         Move m = moves[i];
         int score = scoreOf(m);
         size_t j = i;
-        for (; j > 0 && scores[j - 1] < score; --j) {
+        for (; j > first && scores[j - 1] < score; --j) {
             moves[j] = moves[j - 1];
             scores[j] = scores[j - 1];
         }
         moves[j] = m;
         scores[j] = score;
     }
+}
+
+template <typename Score>
+void orderMoves(MoveList& moves, Score scoreOf) {
+    orderMoves(moves, 0, moves.size(), scoreOf);
 }
 
 // Piece captured by a move (en passant takes a pawn that is not on the target square)
@@ -246,8 +253,7 @@ int Search::quietHistory(const Board& board, Move m, const Continuations& contin
     return score;
 }
 
-int Search::scoreMove(const Board& board, const Move& m, const Move& ttMove, int ply,
-                      const Continuations& continuations) const {
+int Search::scoreMove(const Board& board, const Move& m, const Move& ttMove, int ply) const {
     // 1. TT move — always search first
     if (m == ttMove) return 10'000'000;
 
@@ -264,8 +270,8 @@ int Search::scoreMove(const Board& board, const Move& m, const Move& ttMove, int
         if (m == killers_[ply][1]) return 800'000;
     }
 
-    // 4. History heuristics — accumulated scores of the move itself and after earlier ones
-    return quietHistory(board, m, continuations);
+    // 4. The other quiet moves — by history, but only once their turn comes
+    return kUnscoredQuiet;
 }
 
 // =============================================================================
@@ -689,13 +695,20 @@ int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply, int
     MoveList moves;
     generateLegalMoves(board, moves);
 
-    // Move ordering: the cached move first
-    Move ttMove = ttEntry.bestMove;
-    const Continuations continuations = continuationsAt(ply);
-    orderMoves(moves,
-               [&](const Move& m) { return scoreMove(board, m, ttMove, ply, continuations); });
-
     if (moves.empty()) return inCheck ? Score::matedIn(ply) : 0;  // Mate or stalemate
+
+    // Move ordering: the cached move first. Many nodes are cut off before their quiet
+    // moves, so those are only put in their place here
+    Move ttMove = ttEntry.bestMove;
+    size_t firstQuiet = 0;
+    size_t lastQuiet = 0;
+    orderMoves(moves, [&](const Move& m) {
+        const int score = scoreMove(board, m, ttMove, ply);
+        firstQuiet += score > kUnscoredQuiet;
+        lastQuiet += score >= kUnscoredQuiet;
+        return score;
+    });
+    const Continuations continuations = continuationsAt(ply);
 
     int bestScore = -Score::INF;
     Move bestMove = moves[0];
@@ -720,23 +733,38 @@ int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply, int
         }
     }
 
+    std::optional<CheckDetector> checks;  // Made once a move is about to be pruned
+
     for (size_t i = 0; i < moves.size(); ++i) {
+        if (i == firstQuiet && i < lastQuiet) {
+            orderMoves(moves, firstQuiet, lastQuiet,
+                       [&](const Move& m) { return quietHistory(board, m, continuations); });
+        }
         if (moves[i] == excluded) continue;
-        Board copy = board;
-        copy.makeMove(moves[i]);
-        tt_.prefetch(copy.key());
 
         // Only once a move that avoids mate has been searched, so that no node returns
         // -INF or a mate that the skipped moves would have escaped. Checks are kept
         const bool isQuiet = !moves[i].isCapture() && !moves[i].isPromotion();
-        const int history = isQuiet ? quietHistory(board, moves[i], continuations) : 0;
+        const bool mayPrune = prunable && bestScore > -Score::MATE_BOUND;
+        const auto givesCheck = [&] {
+            if (!checks) checks.emplace(board);
+            return checks->givesCheck(moves[i]);
+        };
+        const bool hopeless =
+            mayPrune && isPrunableMove(board, moves[i], depth, i, staticEval, alpha, improving);
+        if (hopeless && !givesCheck()) continue;
+
+        // The first move is neither pruned nor reduced
+        const int history = isQuiet && i > 0 ? quietHistory(board, moves[i], continuations) : 0;
         const bool isKiller = moves[i] == killers_[ply][0] || moves[i] == killers_[ply][1];
-        if (prunable && bestScore > -Score::MATE_BOUND &&
-            (isPrunableMove(board, moves[i], depth, i, staticEval, alpha, improving) ||
-             (isQuiet && !isKiller && isBadHistory(depth, history))) &&
-            !isInCheck(copy, copy.sideToMove())) {
+        if (mayPrune && !hopeless && isQuiet && !isKiller && isBadHistory(depth, history) &&
+            !givesCheck()) {
             continue;
         }
+        Board copy = board;
+        copy.makeMove(moves[i]);
+        tt_.prefetch(copy.key());
+
         historyKeys_.push_back(hash);
         stack_[ply].move = moves[i];
         stack_[ply].piece = board.pieceAt(moves[i].from());
