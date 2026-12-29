@@ -77,7 +77,8 @@ add_library(chess_native STATIC
     src/bench.cpp
     src/nn/network_file.cpp
 )
-target_link_libraries(chess_native PUBLIC chess_core)
+find_package(Threads REQUIRED)  # The UCI adapter searches on a second thread
+target_link_libraries(chess_native PUBLIC chess_core Threads::Threads)
 
 # Main executable — links the library, provides the entry point
 add_executable(chess_nn_eval src/main.cpp)

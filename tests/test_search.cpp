@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <string>
 #include <thread>
@@ -322,6 +323,31 @@ TEST_F(SearchTest, HardLimitAlsoStopsDepthOne) {
     EXPECT_LT(info.nodes, 1'000'000);
     EXPECT_EQ(info.pv, std::vector<Move>{info.bestMove});
     EXPECT_TRUE(isLegalIn(root, info.bestMove));
+}
+
+TEST_F(SearchTest, LimitsWaitWhilePondering) {
+    Board board;
+    std::atomic<bool> ponder{true};
+    SearchLimits limits{8, 1, 1, 1};
+    limits.ponder = &ponder;
+    EXPECT_EQ(Search(tt).think(board, limits).depth, 8);
+
+    // From the moment the move is played, they count again
+    tt.clear();
+    const SearchInfo info = Search(tt).think(board, limits, {}, [&](const SearchInfo& i) {
+        if (i.depth == 3) ponder = false;
+    });
+    EXPECT_EQ(info.depth, 3);
+}
+
+TEST_F(SearchTest, AStopSetBeforehandStillGivesAMove) {
+    Board board;
+    const std::atomic<bool> stop{true};
+    SearchLimits limits{30, 0, 0};
+    limits.stop = &stop;
+    const SearchInfo info = Search(tt).think(board, limits);
+    EXPECT_EQ(info.depth, 1);
+    EXPECT_FALSE(info.bestMove.isNull());
 }
 
 TEST_F(SearchTest, NodeLimitIsExactAndAlwaysGivesAMove) {

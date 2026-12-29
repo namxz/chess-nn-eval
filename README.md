@@ -126,6 +126,20 @@ The engine speaks the **Universal Chess Interface (UCI)** protocol. To use it:
 3. Add the engine executable (`chess_nn_eval`) via the GUI's engine manager
 4. The GUI handles the rest — time controls, game recording, analysis
 
+The search runs on its own thread, so commands are read while it thinks. An `info` line follows each completed depth.
+
+| Command | Behaviour |
+|---|---|
+| `go` with `depth`, `nodes`, `movetime` or a clock | Searches to that limit; a bare `go` searches to depth 4 |
+| `go infinite` | Searches until `stop`, and holds `bestmove` back until then |
+| `go ponder ...` | Searches without limits until `ponderhit`, from which the clock given applies, or `stop` |
+| `stop` | `bestmove` within milliseconds; depth 1 is always finished first |
+| `isready` | Answers at once, also during a search |
+
+`position`, `setoption`, `ucinewgame`, `eval`, `bench` and another `go` stop a running search first. At `quit` or the end of input, an infinite or pondering search is stopped, while a depth, node or `movetime` limit is still searched to the end, so that piping `go depth 12` then `quit` works. `quit` also stops a clock search, but the end of input lets it finish. For a prompt exit in every case, send `stop` before `quit`.
+
+The WebAssembly build has no threads: `chess_search` runs to its limit, as before.
+
 ---
 
 ## Neural Network Integration

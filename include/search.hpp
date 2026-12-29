@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdlib>
@@ -72,6 +73,12 @@ struct SearchLimits {
     long long softMs{0};  // No new depth starts after this
     long long hardMs{0};  // The running depth is abandoned after this
     long long nodes{0};   // As hardMs, but counted in nodes, so it is reproducible
+
+    // Flags another thread may set; owned and reset by the caller, so that one set before
+    // the search starts is not lost. 'stop' ends the search once depth 1 has given a move.
+    // While 'ponder' is true the other limits wait; the clock starts when it turns false
+    const std::atomic<bool>* stop{nullptr};
+    const std::atomic<bool>* ponder{nullptr};
 
     // A single time budget: cut off at it, and start no depth past half of it
     static SearchLimits timeLimited(int depth, long long timeLimitMs) {
@@ -149,6 +156,9 @@ private:
     long long rootBestNodes_{0};
     long long rootWindowStart_{0};
     bool aborted_{false};
+    const std::atomic<bool>* stop_{nullptr};
+    const std::atomic<bool>* ponder_{nullptr};  // Null once the ponder move was played
+    bool pondering();
     long long elapsedMs() const;
     bool outOfTime();
 

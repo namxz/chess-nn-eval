@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <chrono>
 #include <memory>
 #include <sstream>
 
@@ -67,8 +68,8 @@ void UCI::handleSetOption(const std::string& args, std::ostream& out) {
         if (network->load(value)) {
             session_.setNetwork(*network);
         } else {
-            out << "info string could not load EvalFile '" << value
-                << "', keeping the current evaluation\n";
+            send(out, "info string could not load EvalFile '" + value +
+                          "', keeping the current evaluation\n");
         }
         return;
     }
@@ -106,7 +107,7 @@ void UCI::handlePosition(const std::string& args, std::ostream& out) {
             fen += token;
         }
         if (!session_.setPosition(fen)) {  // Malformed: keep the current position
-            out << "info string invalid fen " << fen << "\n";
+            send(out, "info string invalid fen " + fen + "\n");
             return;
         }
     }
@@ -117,7 +118,7 @@ void UCI::handlePosition(const std::string& args, std::ostream& out) {
         while (stream >> moveStr) {
             // Later moves were meant for another position, so stop at a bad one
             if (!session_.applyMove(moveStr)) {
-                out << "info string illegal move " << moveStr << "\n";
+                send(out, "info string illegal move " + moveStr + "\n");
                 break;
             }
         }
@@ -126,10 +127,11 @@ void UCI::handlePosition(const std::string& args, std::ostream& out) {
 
 // =============================================================================
 // handleGo: Parses search constraints and outputs the best move
-// Format: go [depth <N>] [nodes <N>] [movetime <ms>] [wtime <ms>] [btime <ms>] [winc <ms>] [binc <ms>]
+// Format: go [ponder] [infinite] [depth <N>] [nodes <N>] [movetime <ms>] [wtime <ms>]
+//            [btime <ms>] [winc <ms>] [binc <ms>]
 // =============================================================================
 
-void UCI::handleGo(const std::string& args, std::ostream& out) {
+void UCI::handleGo(const std::string& args, std::ostream& out, bool threaded) {
     std::istringstream stream(args);
     std::string token;
 
@@ -142,12 +144,18 @@ void UCI::handleGo(const std::string& args, std::ostream& out) {
     long long winc = 0;
     long long binc = 0;
     bool hasClock = false;  // A clock at or below zero still counts as one
+    bool infinite = false;
+    bool ponder = false;
 
     while (stream >> token) {
         if (token == "depth") {
             hasDepth = true;
             if (!(stream >> depth)) stream.clear();  // Reads 0; go on with the rest
             depth = std::clamp(depth, 1, 64);
+        } else if (token == "infinite") {
+            infinite = true;
+        } else if (token == "ponder") {
+            ponder = true;
         } else if (token == "nodes") {
             stream >> nodes;
         } else if (token == "movetime") {
@@ -167,57 +175,140 @@ void UCI::handleGo(const std::string& args, std::ostream& out) {
 
     SearchLimits limits{depth, 0, 0};
 
-    if (movetime > 0) {
+    if (!threaded) infinite = ponder = false;  // Nothing could end them
+    if (infinite) {
+        // Only 'stop' ends it, so no clock applies
+    } else if (movetime > 0) {
         limits = moveTimeLimits(depth, movetime);
     } else if (hasClock) {
         bool white = board().sideToMove() == Colour::WHITE;
         limits = clockLimits(depth, white ? wtime : btime, white ? winc : binc);
-    } else if (!hasDepth && nodes <= 0) {
-        // Default snappy move if no limit is provided. Also for 'go infinite': there is
-        // no 'stop', so the search has to end by itself
-        limits.depth = 4;
+    } else if (!hasDepth && nodes <= 0 && !ponder) {
+        limits.depth = 4;  // Default snappy move if no limit is provided
     }
     if (nodes > 0) limits.nodes = nodes;
 
-    SearchInfo info = session_.search(limits);
-
-    // Print UCI info output
-    out << "info depth " << info.depth << " score ";
-    if (Score::isMateScore(info.score)) {
-        out << "mate " << Score::mateInMoves(info.score);
-    } else {
-        out << "cp " << info.score;
+    if (!threaded) {
+        search(limits, out);
+        return;
     }
-    if (info.lowerBound) out << " lowerbound";
-    out << " nodes " << info.nodes;
-    if (!info.pv.empty()) {
-        out << " pv";
-        for (const Move& m : info.pv) out << ' ' << moveToUci(m);
-    }
-    out << "\n";
-
-    // Output best move to GUI
-    out << "bestmove " << moveToUci(info.bestMove) << "\n" << std::flush;
+    infinite_ = infinite;
+    clocked_ = hasClock && movetime <= 0;
+    limited_ = hasClock || hasDepth || movetime > 0 || nodes > 0;
+    stop_ = false;
+    ponder_ = ponder;
+    release_ = !infinite && !ponder;
+    limits.stop = &stop_;
+    if (ponder) limits.ponder = &ponder_;
+    worker_ = std::thread([this, limits, &out] { search(limits, out); });
 }
 
 // =============================================================================
-// processCommand: Dispatches a single UCI command line
+// search: Runs on the worker thread under loop(), else on the caller's
+// =============================================================================
+
+namespace {
+
+std::string infoLine(const SearchInfo& info, long long ms) {
+    std::ostringstream line;
+    line << "info depth " << info.depth << " score ";
+    if (Score::isMateScore(info.score)) {
+        line << "mate " << Score::mateInMoves(info.score);
+    } else {
+        line << "cp " << info.score;
+    }
+    if (info.lowerBound) line << " lowerbound";
+    line << " nodes " << info.nodes << " nps " << info.nodes * 1000 / std::max(ms, 1LL)
+         << " time " << ms;
+    if (!info.pv.empty()) {
+        line << " pv";
+        for (const Move& m : info.pv) line << ' ' << EngineSession::moveToUci(m);
+    }
+    line << "\n";
+    return line.str();
+}
+
+}  // namespace
+
+void UCI::search(const SearchLimits& limits, std::ostream& out) {
+    const auto start = std::chrono::steady_clock::now();
+    long long reportedNodes = -1;
+    auto report = [&](const SearchInfo& info) {
+        const auto elapsed = std::chrono::steady_clock::now() - start;
+        send(out, infoLine(info, std::chrono::duration_cast<std::chrono::milliseconds>(elapsed)
+                                     .count()));
+        reportedNodes = info.nodes;
+    };
+
+    const SearchInfo info = session_.search(limits, report);
+    // The last info line must describe the result, also after an abandoned depth
+    if (info.nodes != reportedNodes) report(info);
+
+    // 'go infinite' and 'go ponder' hold the move back until told otherwise
+    if (limits.stop) release_.wait(false);
+
+    std::string best = "bestmove " + moveToUci(info.bestMove);
+    if (info.pv.size() > 1) best += " ponder " + moveToUci(info.pv[1]);
+    send(out, best + "\n");
+}
+
+void UCI::send(std::ostream& out, const std::string& text) {
+    std::scoped_lock lock(outMutex_);
+    out << text << std::flush;
+}
+
+void UCI::releaseBestMove() {
+    release_ = true;
+    release_.notify_all();
+}
+
+void UCI::stopSearch() {
+    stop_ = true;
+    releaseBestMove();
+    if (worker_.joinable()) worker_.join();
+}
+
+// =============================================================================
+// processCommand / dispatch: Handles a single UCI command line
 // =============================================================================
 
 void UCI::processCommand(const std::string& line, std::ostream& out) {
+    dispatch(line, out, false);
+}
+
+void UCI::dispatch(const std::string& line, std::ostream& out, bool threaded) {
     std::istringstream stream(line);
     std::string cmd;
     stream >> cmd;
 
+    // These use the session, so a running search has to give it up first
+    for (const char* needsSession :
+         {"ucinewgame", "setoption", "position", "go", "eval", "bench"}) {
+        if (cmd == needsSession) stopSearch();
+    }
+
     if (cmd == "uci") {
-        out << "id name chess-nn-eval\n";
-        out << "id author namxz\n";
-        out << "option name Hash type spin default " << EngineSession::kDefaultHashMb << " min "
-            << EngineSession::kMinHashMb << " max " << EngineSession::kMaxHashMb << "\n";
-        out << "option name EvalFile type string default weights.bin\n";
-        out << "uciok\n" << std::flush;
+        std::ostringstream reply;
+        reply << "id name chess-nn-eval\n";
+        reply << "id author namxz\n";
+        reply << "option name Hash type spin default " << EngineSession::kDefaultHashMb << " min "
+              << EngineSession::kMinHashMb << " max " << EngineSession::kMaxHashMb << "\n";
+        reply << "option name EvalFile type string default weights.bin\n";
+        reply << "option name Ponder type check default false\n";
+        reply << "uciok\n";
+        send(out, reply.str());
     } else if (cmd == "isready") {
-        out << "readyok\n" << std::flush;
+        send(out, "readyok\n");
+    } else if (cmd == "stop") {
+        stopSearch();
+    } else if (cmd == "ponderhit") {
+        ponder_ = false;
+        if (infinite_) return;
+        if (limited_) {
+            releaseBestMove();
+        } else {
+            stopSearch();  // 'go ponder' alone has no limit that could end it now
+        }
     } else if (cmd == "ucinewgame") {
         session_.newGame();
     } else if (cmd == "setoption") {
@@ -231,13 +322,14 @@ void UCI::processCommand(const std::string& line, std::ostream& out) {
     } else if (cmd == "go") {
         std::string rest;
         std::getline(stream, rest);
-        handleGo(rest, out);
+        handleGo(rest, out, threaded);
     } else if (cmd == "eval") {
-        out << "eval " << session_.evaluate() << "\n";
+        send(out, "eval " + std::to_string(session_.evaluate()) + "\n");
     } else if (cmd == "bench") {
         std::string depth;
         stream >> depth;
         runBench(parseBenchDepth(depth), out);
+        out << std::flush;
     } else if (cmd == "quit") {
         quit_ = true;
     }
@@ -250,8 +342,11 @@ void UCI::processCommand(const std::string& line, std::ostream& out) {
 void UCI::loop(std::istream& in, std::ostream& out) {
     std::string line;
     while (!quit_ && std::getline(in, line)) {
-        if (line.empty()) continue;
-        processCommand(line, out);
-        out << std::flush;
+        dispatch(line, out, true);
     }
+
+    // A search with limits of its own finishes, so that piping "go depth N, quit" works.
+    // 'quit' during a game must not wait out the clock; 'stop' first is always prompt
+    if (infinite_ || ponder_ || (quit_ && clocked_)) stopSearch();
+    if (worker_.joinable()) worker_.join();
 }
