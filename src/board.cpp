@@ -19,6 +19,7 @@ void Board::clear() {
     epSquare_ = Square::SQ_NONE;
     halfmoveClock_ = 0;
     fullmoveNumber_ = 1;
+    key_ = Zobrist::castlingKey(castling_);  // The only term an empty board has
 }
 
 void Board::putPiece(Piece p, Square s) {
@@ -29,20 +30,9 @@ void Board::putPiece(Piece p, Square s) {
 
     setBit(pieces_[pIdx], s);
     setBit(colours_[cIdx], s);
+    // The first term drops whatever the mailbox held here (nothing: a zero key)
+    key_ ^= Zobrist::pieceKey(pieceAt(s), s) ^ Zobrist::pieceKey(p, s);
     mailbox_[static_cast<size_t>(s)] = p;
-}
-
-Bitboard Board::pieces(PieceType pt) const {
-    if (pt == PieceType::NONE) return 0ULL;
-    Piece wPiece = makePiece(Colour::WHITE, pt);
-    Piece bPiece = makePiece(Colour::BLACK, pt);
-    return pieces_[static_cast<size_t>(wPiece)] | pieces_[static_cast<size_t>(bPiece)];
-}
-
-Bitboard Board::pieces(Colour c, PieceType pt) const {
-    if (c == Colour::NONE || pt == PieceType::NONE) return 0ULL;
-    Piece p = makePiece(c, pt);
-    return pieces_[static_cast<size_t>(p)];
 }
 
 // Helper function to map a character to a Piece enum
@@ -118,6 +108,8 @@ void Board::setStartingPosition() { setFen(STARTING_FEN); }
 bool Board::setFen(const std::string& fen) {
     Board next = *this;
     if (!next.parseFen(fen)) return false;
+    // The parser sets side, castling and en passant directly, so hash once at the end
+    next.key_ = Zobrist::computeHash(next);
     *this = next;
     return true;
 }
@@ -309,6 +301,7 @@ void Board::removePiece(Square s) {
 
     clearBit(pieces_[pIdx], s);
     clearBit(colours_[cIdx], s);
+    key_ ^= Zobrist::pieceKey(p, s);
     mailbox_[static_cast<size_t>(s)] = Piece::NONE;
 }
 
@@ -320,6 +313,9 @@ void Board::makeMove(Move m) {
 
     Piece movingPiece = pieceAt(from);
     if (movingPiece == Piece::NONE) return;
+
+    // Take the old castling and en passant terms out of the key; the new ones go in below
+    key_ ^= Zobrist::castlingKey(castling_) ^ Zobrist::epKey(epSquare_);
 
     // Halfmove clock: reset by captures and pawn moves, otherwise advanced
     if (typeOf(movingPiece) == PieceType::PAWN || pieceAt(to) != Piece::NONE) {
@@ -400,10 +396,12 @@ void Board::makeMove(Move m) {
         fullmoveNumber_++;
     }
     sideToMove_ = flip(us);
+    key_ ^= Zobrist::castlingKey(castling_) ^ Zobrist::epKey(epSquare_) ^ Zobrist::sideKey();
 }
 
 // For null move pruning — flips side to move and clears en passant square
 void Board::flipSideToMove() {
+    key_ ^= Zobrist::sideKey() ^ Zobrist::epKey(epSquare_);
     sideToMove_ = flip(sideToMove_);
     epSquare_   = Square::SQ_NONE; // En passant rights don't carry over a null move
 }

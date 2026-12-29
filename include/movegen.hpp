@@ -45,17 +45,60 @@ private:
 // Attack Table & Move Generation API
 // -----------------------------------------------------------------------------
 
-// Precomputes attack tables for Knights, Kings, and Pawns at startup
+// Precomputes all attack tables. Runs by itself at startup (see bitboard.hpp);
+// calling it again does nothing
 void initAttackTables();
 
-Bitboard pawnAttacks(Colour c, Square s);
-Bitboard knightAttacks(Square s);
-Bitboard kingAttacks(Square s);
-Bitboard bishopAttacks(Square s, Bitboard occupied);
-Bitboard rookAttacks(Square s, Bitboard occupied);
-Bitboard queenAttacks(Square s, Bitboard occupied);
+// Table storage, filled by initAttackTables(). Read it through the lookups below
+namespace attack_tables {
+
+// "Fancy" magic bitboard: the blockers that matter are hashed into a slice of a shared table
+struct Magic {
+    Bitboard mask;  // Squares whose occupancy changes the attacks (board edges excluded)
+    Bitboard magic;
+    const Bitboard* attacks;
+    int shift;
+
+    Bitboard lookup(Bitboard occupied) const {
+        return attacks[((occupied & mask) * magic) >> shift];
+    }
+};
+
+extern std::array<std::array<Bitboard, 64>, 2> pawn;
+extern std::array<Bitboard, 64> knight;
+extern std::array<Bitboard, 64> king;
+extern std::array<Magic, 64> bishop;
+extern std::array<Magic, 64> rook;
+
+}  // namespace attack_tables
+
+inline Bitboard pawnAttacks(Colour c, Square s) {
+    return attack_tables::pawn[static_cast<size_t>(c)][static_cast<size_t>(s)];
+}
+
+inline Bitboard knightAttacks(Square s) {
+    return attack_tables::knight[static_cast<size_t>(s)];
+}
+
+inline Bitboard kingAttacks(Square s) {
+    return attack_tables::king[static_cast<size_t>(s)];
+}
+
+inline Bitboard bishopAttacks(Square s, Bitboard occupied) {
+    return attack_tables::bishop[static_cast<size_t>(s)].lookup(occupied);
+}
+
+inline Bitboard rookAttacks(Square s, Bitboard occupied) {
+    return attack_tables::rook[static_cast<size_t>(s)].lookup(occupied);
+}
+
+inline Bitboard queenAttacks(Square s, Bitboard occupied) {
+    return bishopAttacks(s, occupied) | rookAttacks(s, occupied);
+}
 
 bool isSquareAttacked(const Board& board, Square s, Colour attacker);
+// Same, with sliders blocked by 'occupied' instead of the pieces on the board
+bool isSquareAttacked(const Board& board, Square s, Colour attacker, Bitboard occupied);
 
 void generatePseudoLegalMoves(const Board& board, MoveList& moveList);
 void generateLegalMoves(const Board& board, MoveList& moveList);

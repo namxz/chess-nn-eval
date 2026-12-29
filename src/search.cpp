@@ -273,7 +273,7 @@ int Search::alphaBeta(Board& board, int depth, int alpha, int beta, int ply,
     ++nodes_;
 
     if (depth <= 0) return quiesce(board, alpha, beta, ply);
-    Key hash = Zobrist::computeHash(board);
+    Key hash = board.key();
 
     // Repetition detection: if we reached a position that appeared earlier in the game
     // or higher in the search tree, evaluate as a draw (0 centipawns).
@@ -492,7 +492,7 @@ SearchInfo Search::think(Board& board, int maxDepth, const std::vector<Key>& gam
         } else {
             // Fallback: probe TT for the best move found at this root position
             TTEntry entry;
-            if (tt_.probe(Zobrist::computeHash(board), entry)) {
+            if (tt_.probe(board.key(), entry)) {
                 info.bestMove = entry.bestMove;
             }
         }
