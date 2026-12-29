@@ -14,7 +14,6 @@
 
 UCI::UCI() {
     // Attempt to load neural network weights if available in current directory
-    // (on the heap: a network is too large for the stack)
     auto network = std::make_unique<NN::Network>();
     if (network->load("weights.bin")) session_.setNetwork(*network);
 }

@@ -113,7 +113,7 @@ cmake --build build/wasm
 
 This produces `build/wasm/chess-engine.js` (an ES module) and `chess-engine.wasm`, which run in a single-threaded module Web Worker. The C API is documented in `include/engine_api.h`; its TypeScript types are in `wasm/chess-engine.d.ts`.
 
-> **Evaluation:** The module is built with WebAssembly SIMD (`-msimd128`). It uses the classical evaluation unless the page loads a version 2 `weights.bin` with `chess_load_weights`.
+> **Evaluation:** The module is built with WebAssembly SIMD (`-msimd128`). It uses the classical evaluation unless the page loads a version 2 or 3 `weights.bin` with `chess_load_weights`.
 
 ---
 
@@ -130,24 +130,47 @@ The engine speaks the **Universal Chess Interface (UCI)** protocol. To use it:
 
 ## Neural Network Integration
 
-The network is 768 inputs (piece and square) → 256 hidden neurons, computed once from each side's point of view with shared weights (Black's view swaps the colours and flips the board) → one output over both halves, side to move first, with a squared clipped ReLU. The score is in centipawns for the side to move.
+The network has 768 inputs (piece and square) per king zone → H hidden neurons, computed once from each side's point of view with shared weights (Black's view swaps the colours and flips the board) → one output over both halves, side to move first, with a squared clipped ReLU. The score is in centipawns for the side to move.
 
-Inference is integer only. The search keeps the hidden layer of the last evaluated position and applies just the pieces that changed.
+A version 3 file adds three things:
 
-The weights are read from `weights.bin` in the working directory at startup. Another file can be chosen with `setoption name EvalFile value <path>`; the `eval` command prints the static evaluation of the current position. Train and export the file with [nn-core-numpy](https://github.com/namxz/nn-core-numpy) (`export_perspective.py`).
+- **Mirroring:** a view whose own king is on files a–d also swaps the files, so that the king is always on e–h.
+- **King zones:** the mirrored king's square picks one of K sets of input weights (K ≤ 16) through a 32-entry table stored in the file. The trainer's default has four: the castled corner (g–h) and the centre (e–f) on ranks 1–2, ranks 3–4, and the rest.
+- **Output buckets:** one of O sets of output weights (O ≤ 8), chosen by the number of pieces: `min(O - 1, (pieces - 2) / 4)`.
 
-### File format (version 2, little-endian)
+H is 256 or 512. A version 2 file has H = 256, one zone, no mirroring and one output.
+
+Inference is integer only. The search keeps one hidden layer per view, mirroring and king zone, each with the position it was computed for, and applies just the pieces that differ; a king that changes zone simply switches to another of them.
+
+The weights are read from `weights.bin` in the working directory at startup. Another file can be chosen with `setoption name EvalFile value <path>`; the `eval` command prints the static evaluation of the current position. Train and export the file with [nn-core-numpy](https://github.com/namxz/nn-core-numpy) (`export_perspective.py`, which writes version 3, or version 2 for a network trained with `--format 2`).
+
+### File formats (little-endian)
+
+Both start with the magic `0x4E4E4556` and the version, as uint32.
+
+**Version 3** holds integers that are used as they are:
 
 | Field | Type | Count |
 |---|---|---|
-| Magic `0x4E4E4556` | uint32 | 1 |
-| Version `2` | uint32 | 1 |
+| H, K, O | uint32 | 3 |
+| Zone by mirrored king square (rank × 4 + file − 4; ranks and files from 0) | uint8 | 32 |
+| Layer 1 weights (a row per feature: zone × 768 + piece × 64 + square) | int16 | K × 768 × H |
+| Layer 1 biases | int16 | H |
+| Output weights (per bucket, side to move's half first) | int16 | O × 2H |
+| Output biases | int32 | O |
+
+Layer 1 is scaled by 255, the output weights by 64 and the output biases by 255 × 64, the output layer per 400 centipawns. The file's length must match its header exactly, and every table entry must be below K.
+
+**Version 2** holds floats, after the version:
+
+| Field | Type | Count |
+|---|---|---|
 | Layer 1 weights (a row per feature) | float32 | 768 × 256 |
 | Layer 1 biases | float32 | 256 |
 | Output weights, in centipawns (side to move's half first) | float32 | 512 |
 | Output bias, in centipawns | float32 | 1 |
 
-On load the values are quantised (layer 1 by 255, output weights by 64/400, output bias by 255 × 64/400) and saturate at the integer limits.
+On load these are quantised (layer 1 by 255, output weights by 64/400, output bias by 255 × 64/400) and saturate at the integer limits.
 
 > **Compatibility:** Files of any other version, including version 1, are rejected, and the engine keeps its previous evaluation (classical at startup).
 

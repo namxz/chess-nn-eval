@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <bit>
 #include <cctype>
 #include <cmath>
 #include <cstring>
@@ -452,4 +453,217 @@ TEST(NetworkTest, RejectsOldVersionAndWrongSizes) {
     }
     EXPECT_FALSE(nn.isLoaded());
     EXPECT_EQ(load(toFile(weights)), NN::LoadResult::OK);
+}
+
+// -----------------------------------------------------------------------------
+// Version 3: king zones, mirroring by the own king and output buckets
+// -----------------------------------------------------------------------------
+
+namespace {
+
+struct Bucketed {
+    uint32_t hidden, zones, buckets;
+    std::array<uint8_t, NN::ZONE_TABLE_SIZE> table{};
+    std::vector<int16_t> l1, l1Biases, l2;
+    std::vector<int32_t> l2Biases;
+
+    std::vector<unsigned char> file() const {
+        std::vector<unsigned char> bytes;
+        auto add = [&bytes](const void* data, size_t size) {
+            const auto* from = static_cast<const unsigned char*>(data);
+            bytes.insert(bytes.end(), from, from + size);
+        };
+        const uint32_t header[5] = {NN::MAGIC_HEADER, NN::BUCKETED_VERSION, hidden, zones,
+                                    buckets};
+        add(header, sizeof(header));
+        add(table.data(), table.size());
+        add(l1.data(), l1.size() * sizeof(int16_t));
+        add(l1Biases.data(), l1Biases.size() * sizeof(int16_t));
+        add(l2.data(), l2.size() * sizeof(int16_t));
+        add(l2Biases.data(), l2Biases.size() * sizeof(int32_t));
+        return bytes;
+    }
+};
+
+// Layer 1 uniform in [-l1, l1], output weights in [-l2, l2]
+Bucketed randomBucketed(uint32_t hidden, uint32_t zones, uint32_t buckets, int l1, int l2) {
+    std::mt19937 rng(hidden + zones + buckets + static_cast<unsigned>(l2));
+    auto uniform = [&rng](int limit) {
+        return static_cast<int>(rng() % (2 * limit + 1)) - limit;
+    };
+    Bucketed net{hidden, zones, buckets, {}, {}, {}, {}, {}};
+    for (size_t i = 0; i < net.table.size(); ++i) {
+        net.table[i] = static_cast<uint8_t>((i + i / 4) % zones);
+    }
+    net.l1.resize(zones * 768 * hidden);
+    net.l1Biases.resize(hidden);
+    net.l2.resize(buckets * 2 * hidden);
+    net.l2Biases.resize(buckets);
+    for (auto& w : net.l1) w = static_cast<int16_t>(uniform(l1));
+    for (auto& w : net.l1Biases) w = static_cast<int16_t>(uniform(l1) + 40);
+    for (auto& w : net.l2) w = static_cast<int16_t>(uniform(l2));
+    for (auto& b : net.l2Biases) b = uniform(100000);
+    return net;
+}
+
+int referenceBucketed(const Bucketed& net, const Board& board) {
+    const bool black = board.sideToMove() == Colour::BLACK;
+    const int count = std::popcount(board.occupied());
+    const int bucket =
+        std::min(static_cast<int>(net.buckets) - 1, std::max(count - 2, 0) / 4);
+    long long sum = 0;
+    for (int half = 0; half < 2; ++half) {
+        const bool blackView = black != (half == 1);
+        std::vector<std::pair<int, int>> pieces;  // Piece and square in this view
+        int king = -1;
+        for (int sq = 0; sq < 64; ++sq) {
+            const Piece piece = board.pieceAt(static_cast<Square>(sq));
+            if (piece == Piece::NONE) continue;
+            int p = static_cast<int>(piece);
+            int s = sq;
+            if (blackView) {
+                p = (p + 6) % 12;
+                s ^= 56;
+            }
+            if (p == 5) king = s;
+            pieces.emplace_back(p, s);
+        }
+        const int flip = king >= 0 && king % 8 < 4 ? 7 : 0;
+        const int zone = king >= 0 ? net.table[(king / 8) * 4 + ((king ^ flip) % 8) - 4] : 0;
+        for (uint32_t h = 0; h < net.hidden; ++h) {
+            long long acc = net.l1Biases[h];
+            for (auto [p, s] : pieces) {
+                acc += net.l1[((zone * 768) + p * 64 + (s ^ flip)) * net.hidden + h];
+            }
+            const long long v = std::clamp<long long>(static_cast<int16_t>(acc), 0, 255);
+            sum += v * v * net.l2[(bucket * 2 + half) * net.hidden + h];
+        }
+    }
+    const long long score = (sum / 255 + net.l2Biases[bucket]) * 400 / 16320;
+    const long long limit = Score::MATE_BOUND - 1;
+    return static_cast<int>(std::clamp(score, -limit, limit));
+}
+
+// Both widths, one zone and several, and output weights on the wide path too
+std::vector<Bucketed> bucketedSets() {
+    return {randomBucketed(256, 4, 8, 100, 127), randomBucketed(512, 4, 8, 100, 127),
+            randomBucketed(512, 16, 3, 3000, 32767), randomBucketed(256, 1, 1, 100, 100)};
+}
+
+// Files a to h swapped, without castling rights
+std::string fileMirrorFen(const std::string& fen) {
+    std::istringstream in(fen);
+    std::string placement, side, castling, ep, halfmove, fullmove;
+    in >> placement >> side >> castling >> ep >> halfmove >> fullmove;
+
+    std::istringstream ranks(placement);
+    std::string rank, mirrored;
+    while (std::getline(ranks, rank, '/')) {
+        std::reverse(rank.begin(), rank.end());
+        mirrored += (mirrored.empty() ? "" : "/") + rank;
+    }
+    if (ep != "-") ep[0] = static_cast<char>('a' + 'h' - ep[0]);
+    return mirrored + " " + side + " - " + ep + " " + halfmove + " " + fullmove;
+}
+
+}  // namespace
+
+TEST(BucketedNetworkTest, MatchesPlainReference) {
+    for (const Bucketed& set : bucketedSets()) {
+        const auto bytes = set.file();
+        NN::Network nn;
+        ASSERT_EQ(nn.loadFromMemory(bytes.data(), bytes.size()), NN::LoadResult::OK);
+
+        int positions = 0;
+        playRandomGames(12, [&](const Board& board) {
+            if (positions++ % 5 != 0) return;
+            ASSERT_EQ(nn.evaluate(board), referenceBucketed(set, board))
+                << set.hidden << " " << board.toFen();
+        });
+    }
+}
+
+TEST(BucketedNetworkTest, IncrementalMatchesFromScratch) {
+    for (const Bucketed& set : bucketedSets()) {
+        const auto bytes = set.file();
+        NN::Network nn;
+        ASSERT_EQ(nn.loadFromMemory(bytes.data(), bytes.size()), NN::LoadResult::OK);
+
+        NN::Accumulator accumulator;
+        int positions = 0, kingMoves = 0;
+        Bitboard kings = 0;
+        const Kinds kinds = playRandomGames(30, [&](const Board& board) {
+            const Bitboard now = board.pieces(Colour::WHITE, PieceType::KING) |
+                                 board.pieces(Colour::BLACK, PieceType::KING);
+            kingMoves += now != kings;
+            kings = now;
+            if (++positions % 7 < 2) return;
+            ASSERT_EQ(nn.evaluate(board, accumulator), nn.evaluate(board))
+                << set.hidden << " " << board.toFen();
+        });
+        EXPECT_GT(kingMoves, 300);
+        EXPECT_GT(kinds.castles, 0);
+        EXPECT_GT(kinds.enPassants, 0);
+        EXPECT_GT(kinds.promotions, 0);
+        EXPECT_GT(kinds.nulls, 0);
+    }
+}
+
+TEST(BucketedNetworkTest, MirroredPositionsScoreTheSame) {
+    const auto bytes = randomBucketed(256, 4, 8, 100, 127).file();
+    NN::Network nn;
+    ASSERT_EQ(nn.loadFromMemory(bytes.data(), bytes.size()), NN::LoadResult::OK);
+
+    playRandomGames(6, [&](const Board& board) {
+        for (const std::string& fen :
+             {mirrorFen(board.toFen()), fileMirrorFen(board.toFen())}) {
+            Board mirror;
+            ASSERT_TRUE(mirror.setFen(fen)) << fen;
+            ASSERT_EQ(nn.evaluate(mirror), nn.evaluate(board)) << board.toFen() << " / " << fen;
+        }
+    });
+}
+
+TEST(BucketedNetworkTest, OneAccumulatorServesNetworksOfOtherSizes) {
+    Board board;
+    board.setStartingPosition();
+    NN::Accumulator accumulator;
+    for (const Bucketed& set : bucketedSets()) {
+        const auto bytes = set.file();
+        NN::Network nn;
+        ASSERT_EQ(nn.loadFromMemory(bytes.data(), bytes.size()), NN::LoadResult::OK);
+        accumulator.computed = false;
+        EXPECT_EQ(nn.evaluate(board, accumulator), referenceBucketed(set, board));
+    }
+}
+
+TEST(BucketedNetworkTest, RejectsBadSizesAndHeaders) {
+    const Bucketed good = randomBucketed(256, 4, 8, 100, 127);
+    NN::Network nn;
+    auto load = [&nn](const std::vector<unsigned char>& bytes) {
+        return nn.loadFromMemory(bytes.data(), bytes.size());
+    };
+
+    for (int delta : {-1, 1, -4, 4}) {
+        auto bytes = good.file();
+        bytes.resize(bytes.size() + delta);
+        EXPECT_EQ(load(bytes), NN::LoadResult::BAD_SIZE) << delta;
+    }
+    auto truncated = good.file();
+    truncated.resize(40);
+    EXPECT_EQ(load(truncated), NN::LoadResult::BAD_SIZE);
+
+    // Offsets of H, K, O and the first zone table entry
+    for (auto [offset, value] : std::vector<std::pair<size_t, uint32_t>>{
+             {8, 128}, {8, 0xFFFFFFFF}, {12, 0}, {12, 17}, {16, 0}, {16, 9}}) {
+        auto bytes = good.file();
+        std::memcpy(bytes.data() + offset, &value, sizeof(value));
+        EXPECT_EQ(load(bytes), NN::LoadResult::BAD_VALUE) << offset << " " << value;
+    }
+    auto badTable = good.file();
+    badTable[20 + 31] = 4;
+    EXPECT_EQ(load(badTable), NN::LoadResult::BAD_VALUE);
+
+    EXPECT_FALSE(nn.isLoaded());
+    EXPECT_EQ(load(good.file()), NN::LoadResult::OK);
 }
