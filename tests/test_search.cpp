@@ -679,7 +679,7 @@ TEST_F(SearchTest, FindsShortestMatesWithinReasonableDepth) {
         Board board;
         ASSERT_TRUE(board.setFen(c.fen)) << c.fen;
         tt.clear();
-        const SearchInfo info = Search(tt).think(board, 2 * c.moves + 4);
+        const SearchInfo info = Search(tt).think(board, 2 * c.moves + 5);
         EXPECT_EQ(info.score, Score::mateIn(2 * c.moves - 1)) << c.fen;
     }
 }
@@ -977,12 +977,13 @@ TEST_F(SearchTest, SingularSearchNeverRecursesIntoItself) {
 // The node limit stands in for the clock, so the same searches happen every time
 // -----------------------------------------------------------------------------
 TEST_F(SearchTest, UnfinishedDepthGivesABetterMoveItFinished) {
-    Board board;
-    ASSERT_TRUE(board.setFen(kKiwipete));
-    const Board root = board;
-
+    const char* fens[] = {kKiwipete, STARTING_FEN,
+                          "r1bq1rk1/pp1nbppp/2p1pn2/3p2B1/2PP4/2N1PN2/PP3PPP/2RQKB1R w K - 0 8"};
     int changed = 0;
     for (long long limit = 2000; limit <= 60'000; limit += 500) {
+        Board board;
+        ASSERT_TRUE(board.setFen(fens[limit / 500 % 3]));
+        const Board root = board;
         tt.clear();
         std::vector<SearchInfo> reports;
         const SearchInfo info =

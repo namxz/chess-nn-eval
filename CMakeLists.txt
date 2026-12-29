@@ -12,6 +12,11 @@ else()
     add_compile_options(-Wall -Wextra -Wpedantic -Werror)
 endif()
 
+# The evaluation counts bits at every node; every x86-64 since 2008 has the instruction
+if (NOT MSVC AND NOT EMSCRIPTEN AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+    add_compile_options(-mpopcnt)
+endif()
+
 # Core library — board, search, evaluation and EngineSession
 # Free of console and file I/O so that it can also target WebAssembly
 add_library(chess_core STATIC
@@ -78,6 +83,14 @@ target_link_libraries(chess_native PUBLIC chess_core)
 add_executable(chess_nn_eval src/main.cpp)
 target_link_libraries(chess_nn_eval PRIVATE chess_native)
 
+# Data tool for tools/tune_eval.py, not part of the engine
+option(BUILD_TUNING "Build the evaluation tuning tool" OFF)
+
+if (BUILD_TUNING)
+    add_executable(eval_features tools/eval_features.cpp)
+    target_link_libraries(eval_features PRIVATE chess_core)
+endif()
+
 # Unit tests — pulled in automatically via FetchContent
 option(BUILD_TESTS "Build unit tests" ON)
 
@@ -100,6 +113,7 @@ if (BUILD_TESTS)
         tests/test_movegen.cpp
         tests/test_search.cpp
         tests/test_see.cpp
+        tests/test_evaluate.cpp
         tests/test_nn.cpp
         tests/test_uci.cpp
         tests/test_bench.cpp
