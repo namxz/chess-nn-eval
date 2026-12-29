@@ -67,8 +67,10 @@ bool Search::showsCorrection(int expected, int score, TTFlag flag, Move best) {
 
 void Search::learnCorrection(const Board& board, int eval, int score, TTFlag flag, Move best,
                              int depth) {
-    // Not from a won endgame either: other positions share its entries
-    if (Eval::bareKingScore(board)) return;
+    // Shallow results say little, and without them a fresh search of a few plies stays
+    // exact. Nor from a won endgame: other positions share its entries
+    constexpr int kMinDepth = 3;
+    if (depth < kMinDepth || Eval::bareKingScore(board)) return;
     if (showsCorrection(correctedEval(board, eval), score, flag, best)) {
         corrections_.update(board, score - eval, depth);
     }
@@ -125,9 +127,9 @@ long long Search::scaledSoftLimit(long long softMs, long long hardMs, int stable
                                   double bestShare, int scoreDrop) {
     // By how many depths in a row the best move has stayed
     constexpr std::array<double, 5> kStability = {1.6, 1.35, 1.15, 1.0, 0.9};
-    constexpr double kShareBase = 1.7;       // Less the share of nodes on the best move
+    constexpr double kShareBase = 1.84;      // Less the share of nodes on the best move
     constexpr int kMaxScoreDrop = 100;       // Centipawns that count at most
-    constexpr double kDropDivisor = 200.0;   // So up to half as long again
+    constexpr double kDropDivisor = 197.87;  // So up to half as long again
 
     if (softMs <= 0 || softMs >= hardMs) return softMs;
     const int settled = std::clamp(stableDepths, 0, static_cast<int>(kStability.size()) - 1);
@@ -446,8 +448,8 @@ namespace {
 
 constexpr int kLmrMinDepth = 3;
 constexpr size_t kLmrMinMove = 3;  // The first moves are searched in full
-constexpr double kLmrBase = 0.75;
-constexpr double kLmrDivisor = 2.25;
+constexpr double kLmrBase = 0.81;
+constexpr double kLmrDivisor = 2.11;
 constexpr int kLosingCaptureReduction = 1;
 constexpr int kLmrHistoryDivisor = Search::kMaxHistory;  // Three tables: up to 3 plies
 
@@ -488,9 +490,9 @@ namespace {
 
 // Grows with the depth of the cut-off, fast enough for a few of them to count
 int historyBonus(int depth) {
-    constexpr int kBonusSquare = 16;
-    constexpr int kBonusLinear = 32;
-    constexpr int kBonusMax = 2000;
+    constexpr int kBonusSquare = 18;
+    constexpr int kBonusLinear = 43;
+    constexpr int kBonusMax = 2080;
     return std::min(kBonusSquare * depth * depth + kBonusLinear * depth, kBonusMax);
 }
 
@@ -541,12 +543,12 @@ constexpr int kIirDepth = 4;
 
 // Reverse futility: this far above beta, the opponent will not catch up
 constexpr int kRfpMaxDepth = 6;
-constexpr int kRfpMargin = 80;  // Per ply left
+constexpr int kRfpMargin = 76;  // Per ply left
 
 // Razoring: this far below alpha, only captures could help, so ask quiescence
 constexpr int kRazorMaxDepth = 3;
-constexpr int kRazorBase = 200;
-constexpr int kRazorMargin = 150;  // Per ply left
+constexpr int kRazorBase = 184;
+constexpr int kRazorMargin = 144;  // Per ply left
 
 // Singular extension: the cached move is tested against the rest of the moves
 constexpr int kSingularMinDepth = 7;
@@ -556,13 +558,13 @@ constexpr int kSingularMargin = 2;      // Per ply: how far below it the others 
 constexpr int kNullMinDepth = 3;
 constexpr int kNullBaseReduction = 3;
 constexpr int kNullDepthDivisor = 4;    // One ply more per this much depth
-constexpr int kNullEvalDivisor = 200;   // One ply more per this much above beta,
+constexpr int kNullEvalDivisor = 206;   // One ply more per this much above beta,
 constexpr int kNullMaxEvalReduction = 3;  // up to this
 
 // Futility: this far below alpha, a quiet move will not make up the difference
 constexpr int kFutilityMaxDepth = 4;
-constexpr int kFutilityBase = 100;
-constexpr int kFutilityMargin = 100;  // Per ply left
+constexpr int kFutilityBase = 95;
+constexpr int kFutilityMargin = 95;  // Per ply left
 
 // Late move pruning: with good ordering, the best move is among the first
 constexpr int kLmpMaxDepth = 6;
@@ -579,8 +581,8 @@ bool isHopelessQuiet(int depth, size_t index, int staticEval, int alpha, bool im
 
 // Exchanges losing more than this per ply left are not worth searching
 constexpr int kSeeMaxDepth = 6;
-constexpr int kSeeCaptureMargin = 100;
-constexpr int kSeeQuietMargin = 60;
+constexpr int kSeeCaptureMargin = 93;
+constexpr int kSeeQuietMargin = 57;
 
 bool isPrunableMove(const Board& board, Move m, int depth, size_t index, int staticEval,
                     int alpha, bool improving) {
@@ -593,7 +595,7 @@ bool isPrunableMove(const Board& board, Move m, int depth, size_t index, int sta
 
 // A quiet move that has mostly failed here before is not worth a shallow search
 constexpr int kHistoryPruneMaxDepth = 3;
-constexpr int kHistoryPruneMargin = 2000;  // Per ply left
+constexpr int kHistoryPruneMargin = 2034;  // Per ply left
 
 bool isBadHistory(int depth, int history) {
     return depth <= kHistoryPruneMaxDepth && history < -kHistoryPruneMargin * depth;
@@ -916,7 +918,7 @@ namespace {
 constexpr int kTimeScaleDepth = 5;     // From here the soft limit follows the search
 
 constexpr int kAspirationDepth = 4;    // Earlier scores jump too much to predict
-constexpr int kAspirationWindow = 25;  // Either side of the previous score, then doubled
+constexpr int kAspirationWindow = 23;  // Either side of the previous score, then doubled
 constexpr int kAspirationLimit = 400;  // Wider than this, a bound is given up
 
 // Helpers must not all do the same work: each leaves out depths in its own rhythm, runs
