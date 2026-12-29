@@ -3,6 +3,8 @@
 #include <memory>
 #include <sstream>
 
+#include "../include/bench.hpp"
+
 // =============================================================================
 // Constructor: Engine startup
 // =============================================================================
@@ -143,6 +145,10 @@ void UCI::processCommand(const std::string& line, std::ostream& out) {
         std::string rest;
         std::getline(stream, rest);
         handleGo(rest, out);
+    } else if (cmd == "bench") {
+        std::string depth;
+        stream >> depth;
+        runBench(parseBenchDepth(depth), out);
     } else if (cmd == "quit") {
         quit_ = true;
     }
