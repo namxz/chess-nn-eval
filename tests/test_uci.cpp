@@ -316,3 +316,43 @@ TEST(UCITest, EvalFileLoadsAndKeepsTheOldNetworkOnFailure) {
     std::filesystem::remove(good);
     std::filesystem::remove(bad);
 }
+
+TEST(UCITest, AnEmptyClockIsCountedInNodes) {
+    EXPECT_GT(UCI::clockLimits(64, 0, 100).nodes, 0);
+    EXPECT_GT(UCI::clockLimits(64, -10, 0).nodes, 0);
+    EXPECT_EQ(UCI::clockLimits(64, 1, 0).nodes, 0);
+    EXPECT_EQ(UCI::clockLimits(64, 60'000, 0).nodes, 0);
+}
+
+// The soft limit follows the search, but never past the hard limit of the clock
+TEST(UCITest, ScaledSoftLimitStaysWithinTheHardLimit) {
+    for (long long remaining : {-5LL, 0LL, 1LL, 31LL, 100LL, 3'000LL, 10'000LL, 600'000LL,
+                                std::numeric_limits<long long>::max()}) {
+        for (long long increment : {0LL, 100LL, 5'000LL}) {
+            const SearchLimits limits = UCI::clockLimits(64, remaining, increment);
+            for (int stable : {0, 2, 4, 60}) {
+                for (double share : {0.0, 0.5, 1.0}) {
+                    for (int drop : {-500, 0, 50, 100'000}) {
+                        const long long soft = Search::scaledSoftLimit(
+                            limits.softMs, limits.hardMs, stable, share, drop);
+                        ASSERT_GE(soft, 1) << remaining;
+                        ASSERT_LE(soft, limits.hardMs) << remaining;
+                        ASSERT_LE(soft, std::max(remaining / 3, 1LL)) << remaining;
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST(UCITest, SoftLimitGrowsWithDoubtAndShrinksWhenSettled) {
+    const auto soft = [](int stable, double share, int drop) {
+        return Search::scaledSoftLimit(1000, 100'000, stable, share, drop);
+    };
+    EXPECT_GT(soft(0, 0.5, 0), soft(4, 0.5, 0));
+    EXPECT_GT(soft(2, 0.2, 0), soft(2, 0.9, 0));
+    EXPECT_GT(soft(2, 0.5, 80), soft(2, 0.5, 0));
+    EXPECT_LT(soft(4, 1.0, 0), 1000);
+    EXPECT_EQ(Search::scaledSoftLimit(500, 500, 4, 1.0, 0), 500);  // movetime
+    EXPECT_EQ(Search::scaledSoftLimit(0, 0, 0, 0.0, 0), 0);        // Untimed
+}

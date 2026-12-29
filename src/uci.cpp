@@ -26,6 +26,7 @@ UCI::UCI() {
 SearchLimits UCI::clockLimits(int depth, long long remainingMs, long long incrementMs) {
     constexpr long long kReserveMs = 30;            // Lost to GUI and pipe latency
     constexpr long long kCeilingMs = 1'000'000'000'000;  // Keeps the arithmetic in range
+    constexpr long long kEmptyClockNodes = 64;           // Little more than one ply
     long long remaining = std::clamp(remainingMs, 0LL, kCeilingMs);
     long long increment = std::clamp(incrementMs, 0LL, kCeilingMs);
 
@@ -34,7 +35,10 @@ SearchLimits UCI::clockLimits(int depth, long long remainingMs, long long increm
     long long budget = remaining / 25 + increment * 3 / 4;
     long long hard = std::max(std::min({budget * 3, remaining / 3, remaining - kReserveMs}), 1LL);
     long long soft = std::clamp(budget / 2, 1LL, hard);
-    return {depth, soft, hard};
+    // An empty clock means moving at once. Count nodes: a millisecond is too coarse, and
+    // with a warm cache several plies fit into it
+    const long long nodes = remaining == 0 ? kEmptyClockNodes : 0;
+    return {depth, soft, hard, nodes};
 }
 
 SearchLimits UCI::moveTimeLimits(int depth, long long moveTimeMs) {
@@ -174,7 +178,7 @@ void UCI::handleGo(const std::string& args, std::ostream& out) {
         // no 'stop', so the search has to end by itself
         limits.depth = 4;
     }
-    limits.nodes = std::max(nodes, 0LL);
+    if (nodes > 0) limits.nodes = nodes;
 
     SearchInfo info = session_.search(limits);
 
@@ -185,6 +189,7 @@ void UCI::handleGo(const std::string& args, std::ostream& out) {
     } else {
         out << "cp " << info.score;
     }
+    if (info.lowerBound) out << " lowerbound";
     out << " nodes " << info.nodes;
     if (!info.pv.empty()) {
         out << " pv";

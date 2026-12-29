@@ -1,13 +1,16 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdlib>
 #include <functional>
+#include <optional>
 #include <vector>
 
 #include "board.hpp"
+#include "history.hpp"
 #include "move.hpp"
 #include "movegen.hpp"
 #include "network.hpp"
@@ -45,6 +48,9 @@ struct SearchInfo {
     int  score{0};    // Score from side-to-move's POV (centipawns or mate)
     int  depth{0};    // Deepest completed; 0 if a limit stopped depth 1
     long long nodes{0};  // Total nodes visited (64-bit also where long is 32)
+    // Set where an unfinished depth gave a move that only failed high: it scores at
+    // least 'score'
+    bool lowerBound{false};
 
     // Principal variation from the root, legal in sequence and at most
     // min(depth, kMaxPvLength) moves. Starts with bestMove; empty only if bestMove is
@@ -92,6 +98,12 @@ public:
     SearchInfo think(Board& board, const SearchLimits& limits,
                      const std::vector<Key>& gameHistory = {}, const DepthCallback& onDepth = {});
 
+    // The soft limit for what the search has seen: more while the best move changes,
+    // other moves take much of the work or the score falls, less when all is settled.
+    // Never past the hard limit, and a limit that is both is left alone
+    static long long scaledSoftLimit(long long softMs, long long hardMs, int stableDepths,
+                                     double bestShare, int scoreDrop);
+
     // The evaluation the search would use for this position (side-to-move POV)
     int staticEvaluation(const Board& board) {
         accumulator_.computed = false;  // The weights may have changed since a search
@@ -106,15 +118,18 @@ public:
         return history_[static_cast<int>(c)][static_cast<int>(from)][static_cast<int>(to)];
     }
     Move killerMove(int ply, int slot) const { return killers_[ply][slot]; }
+    const MoveHistories& histories() const { return histories_; }
     int longestNullRun() const { return longestNullRun_; }  // Null moves in a row, last search
+    // Singular verification searches of the last search, and how many were ever nested
+    long long singularSearches() const { return singularSearches_; }
+    int deepestSingularNesting() const { return deepestSingularNesting_; }
 
-    // History "gravity": the closer an entry is to the limit, the less it moves, so it
-    // never leaves +-kMaxHistory and cannot outrank killers or captures
-    static constexpr int kMaxHistory = 16'384;
-    static int updatedHistory(int entry, int bonus) {
-        bonus = std::clamp(bonus, -kMaxHistory, kMaxHistory);
-        return entry + bonus - entry * std::abs(bonus) / kMaxHistory;
-    }
+    // Whether the cached move of a node is worth testing for being the only good one
+    static bool isSingularCandidate(const TTEntry& entry, int depth, size_t moveCount);
+
+    // Bounded as every history is (see history.hpp), so none outranks killers or captures
+    static constexpr int kMaxHistory = ::kMaxHistory;
+    static int updatedHistory(int entry, int bonus) { return gravityUpdate(entry, bonus); }
 
 private:
     TranspositionTable& tt_;
@@ -126,12 +141,21 @@ private:
     std::chrono::steady_clock::time_point startTime_{};
     long long hardMs_{0};
     long long nodeLimit_{0};
-    int rootScore_{0};  // Score of the best root move finished so far
+    // The best root move finished so far in the running depth, null if none. Its score,
+    // whether that only failed high, and the nodes it took of its window's
+    Move rootBest_{};
+    int rootScore_{0};
+    bool rootFailedHigh_{false};
+    long long rootBestNodes_{0};
+    long long rootWindowStart_{0};
     bool aborted_{false};
     long long elapsedMs() const;
     bool outOfTime();
 
     int longestNullRun_{0};
+    long long singularSearches_{0};
+    int singularNesting_{0};
+    int deepestSingularNesting_{0};
 
     int rootDepth_{0};  // Depth of the running iteration; limits the check extensions
 
@@ -160,17 +184,56 @@ private:
     // quiet moves that were tried before the one that cut
     int history_[2][64][64]{};
 
-    // Credits the quiet move that cut off and debits those searched in vain before it
-    void rewardQuietCutoff(Colour us, Move best, const MoveList& tried, int depth, int ply);
+    // Continuation history of pairs of moves, and capture history
+    MoveHistories histories_{};
 
-    // Plies to take off a late quiet move; 'index' counts the moves before it
-    int lateMoveReduction(Colour us, Move m, size_t index, int depth, int ply, bool pvNode) const;
+    // Per ply of the line: the move leading on from it (no piece after a null move), its
+    // static evaluation (kNoEval in check) and the move a singular search leaves out
+    struct PlyState {
+        Move move{};
+        Piece piece{Piece::NONE};
+        int staticEval{TTEntry::kNoEval};
+        Move excluded{};
+    };
+    PlyState stack_[kMaxPly]{};
+
+    // The continuation tables of the moves one and two plies above a node; null where
+    // there is none
+    using Continuations = std::array<PieceToHistory*, 2>;
+    Continuations continuationsAt(int ply);
+
+    // Everything known about a quiet move from earlier cut-offs
+    int quietHistory(const Board& board, Move m, const Continuations& continuations) const;
+
+    // Ordering score of a capture or promotion: victim first, then capture history
+    int captureScore(const Board& board, Move m) const;
+
+    // Credits the move that cut off and debits those searched in vain before it
+    void rewardCutoff(const Board& board, Move best, const MoveList& quietsTried,
+                      const MoveList& capturesTried, int depth, int ply);
+
+    // Plies to take off a late move that is quiet or loses material; 'index' counts the
+    // moves before it
+    int lateMoveReduction(const Board& board, Move m, size_t index, int depth, int ply,
+                          bool pvNode, bool improving, int history) const;
+
+    // Cuts off a whole zero-window node without searching its moves: reverse futility,
+    // razoring and null move pruning
+    std::optional<int> pruneNode(Board& board, int depth, int alpha, int beta, int staticEval,
+                                 bool improving, int ply, int nullRun);
+
+    // Searches every move but 'excluded' at about half the depth, against 'beta'
+    int searchWithout(Board& board, Move excluded, int depth, int beta, int ply);
 
     // Scores a move for ordering (higher = search first)
-    int scoreMove(const Board& board, const Move& m, const Move& ttMove, int ply) const;
+    int scoreMove(const Board& board, const Move& m, const Move& ttMove, int ply,
+                  const Continuations& continuations) const;
 
     // Material + piece-square table or neural evaluation (side-to-move POV)
     int evaluate(const Board& board);
+
+    // The same, taken from the cached entry where it has it
+    int cachedEvaluation(const Board& board, const TTEntry& entry);
 
     // Longest line quiescence may add below the main search, check evasions included
     static constexpr int kMaxQuiescePly = 12;

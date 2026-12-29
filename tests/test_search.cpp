@@ -699,7 +699,7 @@ TEST_F(SearchTest, QuietMovesSearchedInVainLoseHistory) {
     Board board;
     ASSERT_TRUE(board.setFen(kKiwipete));
     Search search(tt);
-    search.think(board, 6);
+    search.think(board, 8);
 
     int negative = 0;
     int positive = 0;
@@ -766,4 +766,239 @@ TEST_F(SearchTest, QuiescenceEntriesDoNotEvictSearches) {
     EXPECT_TRUE(tt.probe(first, entry));
     tt.store(second, Move{}, 20, 1, TTFlag::EXACT);
     EXPECT_TRUE(tt.probe(second, entry));
+}
+
+// -----------------------------------------------------------------------------
+// Transposition table clusters: replacement, ageing and what an entry keeps
+// -----------------------------------------------------------------------------
+namespace {
+
+// Distinct positions that all fall into one cluster
+Key sameCluster(int i) { return (static_cast<Key>(i) << 48) | 5; }
+
+bool holds(const TranspositionTable& table, int i) {
+    TTEntry entry;
+    return table.probe(sameCluster(i), entry);
+}
+
+}  // namespace
+
+TEST_F(SearchTest, FullClusterGivesUpItsShallowestEntry) {
+    const int depths[] = {9, 3, 7, 8};
+    for (int i = 0; i < 4; ++i) tt.store(sameCluster(i), Move{}, 0, depths[i], TTFlag::EXACT);
+    for (int i = 0; i < 4; ++i) ASSERT_TRUE(holds(tt, i)) << i;
+
+    tt.store(sameCluster(4), Move{}, 0, 1, TTFlag::EXACT);
+    EXPECT_TRUE(holds(tt, 4));
+    EXPECT_FALSE(holds(tt, 1));
+    for (int i : {0, 2, 3}) EXPECT_TRUE(holds(tt, i)) << i;
+}
+
+TEST_F(SearchTest, EntriesOfEarlierSearchesAgeOut) {
+    tt.store(sameCluster(0), Move{}, 0, 8, TTFlag::EXACT);
+    for (int search = 0; search < 3; ++search) tt.newSearch();
+    for (int i = 1; i < 4; ++i) tt.store(sameCluster(i), Move{}, 0, 2, TTFlag::EXACT);
+
+    tt.store(sameCluster(4), Move{}, 0, 1, TTFlag::EXACT);
+    EXPECT_FALSE(holds(tt, 0));  // Deepest, but three searches old
+    for (int i = 1; i < 5; ++i) EXPECT_TRUE(holds(tt, i)) << i;
+}
+
+TEST_F(SearchTest, SamePositionKeepsAClearlyDeeperResultOfThisSearch) {
+    const Move first(Square::SQ_E2, Square::SQ_E4);
+    tt.store(1, first, 10, 9, TTFlag::EXACT);
+    TTEntry entry;
+
+    tt.store(1, Move{}, 20, 0, TTFlag::LOWERBOUND);
+    ASSERT_TRUE(tt.probe(1, entry));
+    EXPECT_EQ(entry.depth, 9);
+
+    tt.store(1, Move{}, 30, 8, TTFlag::LOWERBOUND);  // Not clearly shallower
+    ASSERT_TRUE(tt.probe(1, entry));
+    EXPECT_EQ(entry.score, 30);
+    EXPECT_EQ(entry.bestMove, first);  // A result without a move keeps the old one
+
+    tt.newSearch();
+    tt.store(1, Move{}, 40, 0, TTFlag::UPPERBOUND);
+    ASSERT_TRUE(tt.probe(1, entry));
+    EXPECT_EQ(entry.depth, 0);
+    EXPECT_EQ(entry.bestMove, first);
+}
+
+TEST_F(SearchTest, CacheStoresTheEvaluationSaturatedAndTheFullScore) {
+    TTEntry entry;
+    tt.store(1, Move{}, Score::mateIn(3), 4, TTFlag::EXACT, -123);
+    ASSERT_TRUE(tt.probe(1, entry));
+    EXPECT_EQ(entry.score, Score::mateIn(3));
+    EXPECT_EQ(entry.eval, -123);
+
+    tt.store(1, Move{}, 5, 4, TTFlag::EXACT);  // No evaluation: the known one stays
+    ASSERT_TRUE(tt.probe(1, entry));
+    EXPECT_EQ(entry.eval, -123);
+
+    tt.store(2, Move{}, 0, 1, TTFlag::EXACT, 80'000);
+    ASSERT_TRUE(tt.probe(2, entry));
+    EXPECT_EQ(entry.eval, TTEntry::kMaxEval);
+    tt.store(3, Move{}, 0, 1, TTFlag::EXACT, -80'000);
+    ASSERT_TRUE(tt.probe(3, entry));
+    EXPECT_EQ(entry.eval, -TTEntry::kMaxEval);
+    tt.store(4, Move{}, 0, 1, TTFlag::EXACT);
+    ASSERT_TRUE(tt.probe(4, entry));
+    EXPECT_EQ(entry.eval, TTEntry::kNoEval);
+}
+
+TEST_F(SearchTest, QuiescenceReusesTheCachedEvaluation) {
+    Board board;
+    board.setStartingPosition();
+    MoveList moves;
+    generateLegalMoves(board, moves);
+    for (const Move& m : moves) {  // A bound that settles nothing, with a marked evaluation
+        Board child = board;
+        child.makeMove(m);
+        tt.store(child.key(), Move{}, 5000, 0, TTFlag::UPPERBOUND, -500);
+    }
+    EXPECT_EQ(Search(tt).think(board, 1).score, 500);
+}
+
+// -----------------------------------------------------------------------------
+// Continuation and capture history
+// -----------------------------------------------------------------------------
+namespace {
+
+struct HistoryTotals {
+    long long continuation{0};  // Sum of magnitudes
+    long long capture{0};
+    int largest{0};
+};
+
+HistoryTotals totals(const MoveHistories& histories) {
+    HistoryTotals result;
+    auto count = [&](int entry, long long& sum) {
+        sum += std::abs(entry);
+        result.largest = std::max(result.largest, std::abs(entry));
+    };
+    for (int earlier = 0; earlier < 12; ++earlier) {
+        for (int at = 0; at < 64; ++at) {
+            const auto& table =
+                histories.after(static_cast<Piece>(earlier), static_cast<Square>(at));
+            for (const auto& byPiece : table) {
+                for (int entry : byPiece) count(entry, result.continuation);
+            }
+        }
+    }
+    for (int piece = 0; piece < 12; ++piece) {
+        for (int to = 0; to < 64; ++to) {
+            for (int victim = 0; victim < 6; ++victim) {
+                count(histories.capture(static_cast<Piece>(piece), static_cast<Square>(to),
+                                        static_cast<PieceType>(victim)),
+                      result.capture);
+            }
+        }
+    }
+    return result;
+}
+
+}  // namespace
+
+TEST_F(SearchTest, ShortHistoryEntriesStayWithinTheirBound) {
+    MoveHistories histories;
+    int16_t& follow = histories.after(Piece::W_KNIGHT, Square::SQ_F3)[7][20];
+    int16_t& capture = histories.capture(Piece::B_QUEEN, Square::SQ_D4, PieceType::ROOK);
+    for (int sign : {1, -1}) {
+        for (int i = 0; i < 5000; ++i) {
+            const int bonus = sign * (i % 7 == 0 ? 1'000'000 : 900);
+            addBonus(follow, bonus);
+            addBonus(capture, bonus);
+            ASSERT_LE(std::abs(follow), kMaxHistory) << i;
+            ASSERT_LE(std::abs(capture), kMaxHistory) << i;
+        }
+        EXPECT_GT(sign * follow, kMaxHistory / 2);
+        EXPECT_GT(sign * capture, kMaxHistory / 2);
+    }
+}
+
+TEST_F(SearchTest, SearchFillsFadesAndClearsTheMoveHistories) {
+    Board board;
+    ASSERT_TRUE(board.setFen(kKiwipete));
+    Search search(tt);
+    search.think(board, 9);
+    const HistoryTotals filled = totals(search.histories());
+    EXPECT_GT(filled.continuation, 0);
+    EXPECT_GT(filled.capture, 0);
+    EXPECT_LE(filled.largest, Search::kMaxHistory);
+
+    search.think(board, 0);  // Only the preparation runs
+    const HistoryTotals faded = totals(search.histories());
+    EXPECT_LT(faded.continuation, filled.continuation);
+    EXPECT_LT(faded.capture, filled.capture);
+    EXPECT_GT(faded.continuation, 0);
+
+    search.clear();
+    const HistoryTotals cleared = totals(search.histories());
+    EXPECT_EQ(cleared.continuation, 0);
+    EXPECT_EQ(cleared.capture, 0);
+}
+
+// -----------------------------------------------------------------------------
+// Singular extensions
+// -----------------------------------------------------------------------------
+TEST_F(SearchTest, SingularSearchNeverLeavesOutTheOnlyMove) {
+    TTEntry entry;
+    entry.bestMove = Move(Square::SQ_E2, Square::SQ_E4);
+    entry.depth = 8;
+    entry.flag = TTFlag::LOWERBOUND;
+    EXPECT_TRUE(Search::isSingularCandidate(entry, 8, 2));
+    EXPECT_FALSE(Search::isSingularCandidate(entry, 8, 1));
+    EXPECT_FALSE(Search::isSingularCandidate(entry, 6, 30));   // Too shallow a node
+    EXPECT_FALSE(Search::isSingularCandidate(entry, 12, 30));  // Too shallow a bound
+
+    entry.flag = TTFlag::UPPERBOUND;
+    EXPECT_FALSE(Search::isSingularCandidate(entry, 8, 30));
+    entry.flag = TTFlag::EXACT;
+    EXPECT_TRUE(Search::isSingularCandidate(entry, 8, 30));
+    entry.score = Score::mateIn(5);
+    EXPECT_FALSE(Search::isSingularCandidate(entry, 8, 30));
+    entry.score = 0;
+    entry.bestMove = Move{};
+    EXPECT_FALSE(Search::isSingularCandidate(entry, 8, 30));
+}
+
+TEST_F(SearchTest, SingularSearchNeverRecursesIntoItself) {
+    Board board;
+    ASSERT_TRUE(board.setFen(kKiwipete));
+    Search search(tt);
+    search.think(board, 12);
+    EXPECT_GT(search.singularSearches(), 0);
+    EXPECT_EQ(search.deepestSingularNesting(), 1);
+}
+
+// -----------------------------------------------------------------------------
+// An unfinished depth may still change the move, though not the depth reported
+// The node limit stands in for the clock, so the same searches happen every time
+// -----------------------------------------------------------------------------
+TEST_F(SearchTest, UnfinishedDepthGivesABetterMoveItFinished) {
+    Board board;
+    ASSERT_TRUE(board.setFen(kKiwipete));
+    const Board root = board;
+
+    int changed = 0;
+    for (long long limit = 2000; limit <= 60'000; limit += 500) {
+        tt.clear();
+        std::vector<SearchInfo> reports;
+        const SearchInfo info =
+            Search(tt).think(board, SearchLimits{64, 0, 0, limit}, {},
+                             [&](const SearchInfo& r) { reports.push_back(r); });
+        ASSERT_FALSE(reports.empty()) << limit;
+        EXPECT_EQ(reports.back().bestMove, info.bestMove) << limit;  // The last word
+        EXPECT_EQ(reports.back().score, info.score) << limit;
+        if (info.depth == 0) continue;
+        expectPlayablePv(root, info);
+
+        if (reports.size() < 2) continue;
+        const SearchInfo& before = reports[reports.size() - 2];
+        if (before.depth != info.depth) continue;  // Nothing came of the unfinished depth
+        ++changed;
+        EXPECT_NE(info.bestMove, before.bestMove) << limit;
+    }
+    EXPECT_GT(changed, 0);
 }

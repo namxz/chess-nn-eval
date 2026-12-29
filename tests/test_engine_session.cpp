@@ -346,6 +346,14 @@ TEST_F(EngineSessionTest, ChangingWeightsDiscardsCachedScores) {
     EXPECT_EQ(session.search(3).score, 5);
 }
 
+TEST_F(EngineSessionTest, ChangingWeightsDiscardsCachedEvaluations) {
+    session.search(4);  // Caches classical evaluations, about 0 near the start
+    const auto weights = makeWeights(500.0f);
+    ASSERT_TRUE(session.loadWeights(weights.data(), weights.size()));
+    // A surviving evaluation would take the place of the network's
+    EXPECT_EQ(session.search(1).score, -500);
+}
+
 // -----------------------------------------------------------------------------
 // Search
 // -----------------------------------------------------------------------------
