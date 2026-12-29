@@ -28,10 +28,10 @@ nn-core-numpy/
 chess-nn-eval/
 ├── src/
 │   ├── board.cpp       — bitboard board representation + FEN parsing
-│   ├── movegen.cpp     — legal move generation
+│   ├── movegen.cpp     — attack tables and legal move generation
 │   ├── search.cpp      — iterative deepening alpha-beta search
 │   ├── see.cpp         — static exchange evaluation
-│   ├── evaluate.cpp    — hand-made eval, weights fitted on data (see tools/)
+│   ├── evaluate.cpp    — classical evaluation, weights fitted on data (see tools/)
 │   ├── engine_session.cpp — I/O-free engine API (game state + search)
 │   ├── uci.cpp         — UCI protocol loop
 │   ├── search_pool.cpp — helper threads of the native program
@@ -44,19 +44,30 @@ chess-nn-eval/
 
 ## Features
 
-- [x] Bitboard-based board representation (12 × `uint64_t`)
-- [x] Full legal move generation (including castling, en passant, promotions)
-- [x] Alpha-beta search with quiescence search
-- [x] Iterative deepening with advanced move ordering (TT move, MVV-LVA, Killer & History heuristics)
-- [x] Search optimisations (Null Move Pruning, Late Move Reductions)
-- [x] Repetition detection (draw by threefold repetition avoidance)
-- [x] UCI protocol (compatible with Arena, Cute Chess, Lichess)
-- [x] Transposition table with Zobrist hashing
-- [x] Neural network inference loaded from exported NumPy weights
-- [x] NNUE-style incremental evaluation (integer, SIMD-friendly)
+- [x] Bitboards with magic lookups, legal move generation, incremental Zobrist hashing
+- [x] Principal variation search with iterative deepening, aspiration windows and quiescence search
+- [x] Pruning and reductions: null move, reverse futility, futility, late moves, static exchange evaluation
+- [x] Check and singular extensions
+- [x] Move ordering by cached move, exchanges, killers, and butterfly, continuation and capture history
+- [x] Correction of the evaluation by what past searches found in similar positions
+- [x] Neural network with king zones and output buckets, updated incrementally, integers only
+- [x] Classical evaluation as a fallback, with weights fitted on data
+- [x] Several threads (Lazy SMP), pondering, thinking time that follows how settled the best move is
+- [x] Draws by repetition, fifty moves and insufficient material; wins simple endgames against a bare king
+- [x] Self-play data generator and a WebAssembly build
 - [ ] Opening book *(planned)*
 - [ ] Endgame tablebase probing *(planned)*
 
+### Strength
+
+Measured on one laptop (Ryzen 9 8945HS), one thread, 16 MB hash, with a network of 512 neurons:
+
+| Opponent | Time per side | Games | Result |
+|---|---|---|---|
+| This engine before the 2026-12 rework | 3 s + 0.03 s per move | 100 | 100 wins |
+| Stockfish limited to 3190 (`UCI_Elo`, its highest limit) | 5 s + 0.05 s per move | 200 | 76 wins, 92 draws, 32 losses (+78 ± 37 Elo) |
+
+Stockfish's limit is calibrated for slower games, so the second row is a comparison and not a rating.
 
 ---
 
@@ -175,7 +186,7 @@ H is 256 or 512. A version 2 file has H = 256, one zone, no mirroring and one ou
 
 Inference is integer only. The search keeps one hidden layer per view, mirroring and king zone, each with the position it was computed for, and applies just the pieces that differ; a king that changes zone simply switches to another of them.
 
-The weights are read from `weights.bin` in the working directory at startup. Another file can be chosen with `setoption name EvalFile value <path>`; the `eval` command prints the static evaluation of the current position. Train and export the file with [nn-core-numpy](https://github.com/namxz/nn-core-numpy) (`export_perspective.py`, which writes version 3, or version 2 for a network trained with `--format 2`).
+The weights are not part of this repository. They are read from `weights.bin` in the working directory at startup. Another file can be chosen with `setoption name EvalFile value <path>`; the `eval` command prints the static evaluation of the current position. Train and export the file with [nn-core-numpy](https://github.com/namxz/nn-core-numpy) (`export_perspective.py`, which writes version 3, or version 2 for a network trained with `--format 2`).
 
 ### File formats (little-endian)
 
@@ -221,6 +232,9 @@ On load these are quantised (layer 1 by 255, output weights by 64/400, output bi
 | 6 | ✅ Completed | NN evaluation integration |
 | 7 | ✅ Completed | UCI protocol |
 | 8 | ✅ Completed | Search optimisations (Move ordering, NMP, LMR, Repetition detection) |
+| 9 | ✅ Completed | Two-perspective network with incremental updates, trained on 208 million public positions and refined with 44 million from self-play |
+| 10 | ✅ Completed | Second round of search improvements, each kept only after a match |
+| 11 | ✅ Completed | Several threads, pondering, self-play data |
 
 ---
 
