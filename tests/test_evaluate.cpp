@@ -10,6 +10,7 @@
 #include "bench.hpp"
 #include "evaluate.hpp"
 #include "movegen.hpp"
+#include "search.hpp"
 
 namespace {
 
@@ -210,4 +211,46 @@ TEST(EvaluateTest, ScalesDownASideThatCanHardlyWin) {
 TEST(EvaluateTest, StartPositionIsAboutLevel) {
     EXPECT_GE(score(STARTING_FEN), 0);
     EXPECT_LT(score(STARTING_FEN), 80);
+}
+
+// -----------------------------------------------------------------------------
+// A bare king
+// -----------------------------------------------------------------------------
+std::optional<int> bareKing(const char* fen) { return Eval::bareKingScore(fromFen(fen)); }
+
+TEST(BareKingTest, OnlyScoresAKingAloneThatPiecesCanMate) {
+    EXPECT_FALSE(bareKing(STARTING_FEN));
+    EXPECT_FALSE(bareKing("4k3/7p/8/8/8/8/8/2BNK3 w - - 0 1"));
+    EXPECT_FALSE(bareKing("4k3/8/8/8/8/8/4P3/2B1K3 w - - 0 1"));  // The pawn has to promote
+
+    // Two knights, a single minor piece or bishops on one colour cannot force mate
+    for (const char* fen : {"4k3/8/8/8/8/8/8/4K3 w - - 0 1", "4k3/8/8/8/8/8/8/2B1K3 w - - 0 1",
+                            "4k3/8/8/8/8/8/8/1N2K3 b - - 0 1", "4k3/8/8/8/8/8/8/1N2K1N1 w - - 0 1",
+                            "4k3/8/8/8/8/8/8/B1B1K3 w - - 0 1"}) {
+        EXPECT_EQ(bareKing(fen), 0) << fen;
+    }
+    // The other side to move, then the colours swapped
+    const int won = bareKing("4k3/8/8/8/8/8/8/R3K3 w - - 0 1").value_or(0);
+    EXPECT_GT(won, 1000);
+    EXPECT_EQ(bareKing("4k3/8/8/8/8/8/8/R3K3 b - - 0 1"), -won);
+    EXPECT_EQ(bareKing("r3k3/8/8/8/8/8/8/4K3 b - - 0 1"), won);
+}
+
+TEST(BareKingTest, MoreMaterialIsNeverWorthLess) {
+    // The king in the best corner for bishop and knight, then in the centre for the others
+    const auto minor = bareKing("7k/8/6K1/8/8/8/8/1NB5 w - - 0 1");
+    EXPECT_GT(bareKing("8/8/8/3k4/8/8/8/KQB5 w - - 0 1"), minor);
+    EXPECT_GT(bareKing("7k/8/6K1/8/8/8/4P3/1NB5 w - - 0 1"), minor);
+    EXPECT_GT(bareKing("8/8/8/3k4/8/8/8/KQ6 w - - 0 1"), bareKing("8/8/8/3k4/8/8/8/KR6 w - - 0 1"));
+}
+
+TEST(BareKingTest, DrivesTheKingWhereItCanBeMated) {
+    // With a rook any edge will do
+    EXPECT_GT(bareKing("k7/8/8/8/3K4/8/8/7R w - - 0 1"),
+              bareKing("8/8/8/8/3K4/8/3k4/7R w - - 0 1"));
+    // The bishop on c1 attacks a1 and h8, the one on f1 the other two corners
+    EXPECT_GT(bareKing("7k/8/8/3K4/8/8/8/1NB5 w - - 0 1"),
+              bareKing("k7/8/8/3K4/8/8/8/1NB5 w - - 0 1"));
+    EXPECT_GT(bareKing("k7/8/8/3K4/8/8/8/1N3B2 w - - 0 1"),
+              bareKing("7k/8/8/3K4/8/8/8/1N3B2 w - - 0 1"));
 }

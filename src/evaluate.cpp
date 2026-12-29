@@ -1,7 +1,9 @@
 #include "../include/evaluate.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cstdint>
+#include <cstdlib>
 #include <iterator>
 
 #include "../include/movegen.hpp"
@@ -157,6 +159,52 @@ bool isDrawish(const Board& board, Colour strong) {
 }
 
 }  // namespace
+
+std::optional<int> bareKingScore(const Board& board) {
+    constexpr Bitboard kDarkSquares = 0xAA55AA55AA55AA55;
+    constexpr int kWon = 2000;
+    constexpr int kMaterial[] = {100, 300, 300, 500, 900};  // A queen is worth the detour
+    constexpr int kEdge = 20;    // Per step of the king from the centre, 0 to 6
+    constexpr int kCorner = 40;  // Per step towards a corner of the bishop's colour, 0 to 7
+    constexpr int kCloser = 10;  // Per step of the kings towards each other, 0 to 6
+
+    const auto isBare = [&](Colour c) {
+        const Bitboard king = board.pieces(c, PieceType::KING);
+        return king && board.pieces(c) == king;
+    };
+    const Colour strong = isBare(Colour::BLACK) ? Colour::WHITE : Colour::BLACK;
+    const Colour weak = flip(strong);
+    const Bitboard strongKing = board.pieces(strong, PieceType::KING);
+    if (!isBare(weak) || !strongKing) return std::nullopt;
+
+    const Bitboard knights = board.pieces(strong, PieceType::KNIGHT);
+    const Bitboard bishops = board.pieces(strong, PieceType::BISHOP);
+    const bool anyEdge = board.pieces(strong, PieceType::ROOK) ||
+                         board.pieces(strong, PieceType::QUEEN) ||
+                         ((bishops & kDarkSquares) && (bishops & ~kDarkSquares));
+    if (!anyEdge && !(bishops && knights) && std::popcount(knights) < 3) {
+        if (board.pieces(strong, PieceType::PAWN)) return std::nullopt;
+        return 0;
+    }
+
+    const int from = std::countr_zero(strongKing);
+    const int king = std::countr_zero(board.pieces(weak));
+    const int file = king & 7;
+    const int rank = king >> 3;
+    const int distance = std::max(std::abs((from & 7) - file), std::abs((from >> 3) - rank));
+
+    int score = kWon + kCloser * (7 - distance);
+    for (int type = 0; type < 5; ++type) {
+        score += kMaterial[type] * std::popcount(board.pieces(strong, static_cast<PieceType>(type)));
+    }
+    if (anyEdge || !bishops) {
+        score += kEdge * (std::max(3 - file, file - 4) + std::max(3 - rank, rank - 4));
+    } else {  // Bishop and knight mate only in a corner that the bishop can attack
+        const bool dark = bishops & kDarkSquares;
+        score += kCorner * std::abs(dark ? 7 - rank - file : rank - file);
+    }
+    return board.sideToMove() == strong ? score : -score;
+}
 
 int evaluate(const Board& board) {
     Sum sum;

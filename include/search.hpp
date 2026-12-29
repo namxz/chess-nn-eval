@@ -125,6 +125,12 @@ public:
         return evaluate(board);
     }
 
+    // What the captures-only search makes of a position in the window (alpha, beta)
+    int quiescence(Board& board, int alpha, int beta) {
+        accumulator_.computed = false;
+        return quiesce(board, alpha, beta, 0);
+    }
+
     // Forgets the move ordering statistics gathered by previous searches
     void clear();
 

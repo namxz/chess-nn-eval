@@ -32,6 +32,7 @@ constexpr std::array<int, 6> kMaterial = {
 // =============================================================================
 
 int Search::evaluate(const Board& board) {
+    if (const auto score = Eval::bareKingScore(board)) return *score;
     // If a neural network is loaded, use it for positional evaluation
     if (nn_ && nn_->isLoaded()) {
         return nn_->evaluate(board, accumulator_);
@@ -337,8 +338,10 @@ int Search::quiesce(Board& board, int alpha, int beta, int ply, int pliesLeft) {
         generateCaptures(board, moves);
     }
 
+    // However far behind a bare king is, taking the last piece that can mate draws
+    const bool bareKing = board.pieces(us) == board.pieces(us, PieceType::KING);
     // The margin is in units of material, which a network's output need not follow
-    bool deltaPruning = !inCheck && !(nn_ && nn_->isLoaded());
+    bool deltaPruning = !inCheck && !bareKing && !(nn_ && nn_->isLoaded());
 
     orderMoves(moves, [&](const Move& m) {
         if (m == ttEntry.bestMove) return 2 * kCaptureScore;
@@ -352,8 +355,11 @@ int Search::quiesce(Board& board, int alpha, int beta, int ply, int pliesLeft) {
         copy.makeMove(m);
         tt_.prefetch(copy.key());
 
-        // Skip captures that cannot lift the score to alpha, unless they give check
-        if (deltaPruning && !m.isPromotion()) {
+        // Skip captures that cannot lift the score to alpha, unless they give check or leave
+        // a bare king, which is worth more than the piece
+        const Colour them = copy.sideToMove();
+        if (deltaPruning && !m.isPromotion() &&
+            copy.pieces(them) != copy.pieces(them, PieceType::KING)) {
             int victimValue = kMaterial[static_cast<size_t>(capturedType(board, m))];
             if (standPat + victimValue + kDeltaMargin <= alpha &&
                 !isInCheck(copy, copy.sideToMove())) {

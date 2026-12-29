@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <optional>
 
 #include "board.hpp"
 
@@ -13,6 +14,12 @@ namespace Eval {
 
 // Centipawns for the side to move
 int evaluate(const Board& board);
+
+// The same if one side has only its king left: 0 if the other cannot force mate, else a won
+// score that grows as the king is driven to where it can be mated. Nothing for any other
+// position, or if a pawn has to promote first. It goes before a network's evaluation too,
+// as such positions are too rare in games to be learnt
+std::optional<int> bareKingScore(const Board& board);
 
 // -----------------------------------------------------------------------------
 // Weight layout, shared with the tuning tool
