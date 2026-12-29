@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <vector>
 
+#include "board.hpp"
 #include "types.hpp"
 
 // -----------------------------------------------------------------------------
@@ -83,4 +84,74 @@ private:
 
     std::vector<PieceToHistory> continuation_;
     std::vector<std::array<std::array<int16_t, kVictims>, kSquares>> capture_;
+};
+
+// -----------------------------------------------------------------------------
+// Correction history: how far searches have ended from the static evaluation, on
+// average, in positions with the same pawns, the same white and the same black pieces.
+// Half their sum is used, so a difference that all three agree on counts one and a half times
+// -----------------------------------------------------------------------------
+
+class CorrectionHistory {
+public:
+    static constexpr int kMaxCorrection = 48;  // Centipawns, from all tables together
+
+    CorrectionHistory() : entries_(kTables * 2 * kSize) {}
+
+    // What to add to the static evaluation of 'board', for its side to move
+    int correction(const Board& board) const {
+        int sum = 0;
+        for (const size_t slot : slots(board)) sum += entries_[slot];
+        return sum / (2 * kGrain);
+    }
+
+    // Moves the averages towards 'difference', a search score less the evaluation
+    void update(const Board& board, int difference, int depth) {
+        const int target = std::clamp(difference, -kMaxDifference, kMaxDifference) * kGrain;
+        const int weight = std::clamp(depth + 1, 1, kMaxWeight);  // Deeper scores count more
+        for (const size_t slot : slots(board)) {
+            const int moved =
+                (entries_[slot] * (kWeightScale - weight) + target * weight) / kWeightScale;
+            entries_[slot] = static_cast<int16_t>(std::clamp(moved, -kMaxEntry, kMaxEntry));
+        }
+    }
+
+    void clear() { std::fill(entries_.begin(), entries_.end(), int16_t{0}); }
+
+private:
+    static constexpr size_t kTables = 3;
+    static constexpr int kIndexBits = 14;
+    static constexpr size_t kSize = size_t{1} << kIndexBits;  // Per table and side to move
+    static constexpr int kGrain = 256;                        // Entry units per centipawn
+    static constexpr int kWeightScale = 256;
+    static constexpr int kMaxWeight = 16;
+    static constexpr int kMaxDifference = 400;
+    static constexpr int kMaxEntry = kMaxCorrection * 2 * kGrain / static_cast<int>(kTables);
+    static_assert(kMaxEntry <= INT16_MAX);
+
+    // Multiplies the board's bits into one number whose top bits depend on all of them
+    static uint64_t mixed(uint64_t hash, uint64_t bits) {
+        hash = (hash ^ bits) * 0x9E3779B97F4A7C15ULL;
+        return hash ^ (hash >> 32);
+    }
+
+    static std::array<size_t, kTables> slots(const Board& board) {
+        const auto pieces = [&](Colour c) {
+            uint64_t hash = 0;
+            for (PieceType pt : {PieceType::KNIGHT, PieceType::BISHOP, PieceType::ROOK,
+                                 PieceType::QUEEN, PieceType::KING}) {
+                hash = mixed(hash, board.pieces(c, pt));
+            }
+            return hash;
+        };
+        const uint64_t pawns = mixed(mixed(0, board.pieces(Colour::WHITE, PieceType::PAWN)),
+                                     board.pieces(Colour::BLACK, PieceType::PAWN));
+        const size_t side = board.sideToMove() == Colour::WHITE ? 0 : kSize;
+        const auto slot = [&](size_t table, uint64_t hash) {
+            return table * 2 * kSize + side + static_cast<size_t>(hash >> (64 - kIndexBits));
+        };
+        return {slot(0, pawns), slot(1, pieces(Colour::WHITE)), slot(2, pieces(Colour::BLACK))};
+    }
+
+    std::vector<int16_t> entries_;
 };

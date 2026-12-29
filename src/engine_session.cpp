@@ -104,6 +104,7 @@ bool EngineSession::loadWeights(const void* data, size_t size) {
     if (searching_ || nn_.loadFromMemory(data, size) != NN::LoadResult::OK) return false;
 
     tt_.clear();  // Cached scores came from the previous evaluator
+    search_.clear();  // As did what the searches learned
     return true;
 }
 
@@ -112,6 +113,7 @@ bool EngineSession::setNetwork(const NN::Network& network) {
 
     nn_ = network;
     tt_.clear();  // As in loadWeights
+    search_.clear();
     return true;
 }
 
